@@ -7,8 +7,8 @@ Attribute VB_Name = "NetworkSchedule"
 '                     名前を表示します。期があれば目盛りの上に期の帯を描きます
 '    ・期ごとのシート（「1期」「2期」…） … 「期」列で分けた作業を1つずつ
 '    ・「詳細工程」 … 「まとめ」を使っていて「期」が無いときだけ、すべての作業を1つずつ
-'    ・「ロードマップ」 … 稟議用のまとめ（A4横1枚）。まとめごとに作業のある期間を帯で、マイルストーンを◆で描き、
-'                         上に期の帯、右に年度ごとの金額（「金額」の列があるとき）を出します
+'    ・「ロードマップ」 … 稟議用のまとめ（A4横1枚）。まとめごとの矢線図（○→○の矢線と、つながりのダミー）。
+'                         マイルストーンは◆。上に期の帯、右に年度ごとの金額（「金額」の列があるとき）を出します
 '
 '  実行するマクロ（Alt＋F8 から実行）
 '    DrawNetworkSchedule … 工程表を作図する
@@ -241,11 +241,24 @@ Private progMsg As String, curSheetName As String, sheetNo As Long, nSheetsTotal
 Private timeNote As String, autoWeekNote As String
 Private drawOK As Boolean       ' 最後の作図が最後まで終わったか（PDF にする前の再作図で中止されたら PDF にしない）
 ' ---- ロードマップ（v12）----
-Private rmN As Long, rmLbl() As String, rmPurp() As Long, rmS() As Long, rmE() As Long, rmSeq() As Long
-Private rmMile() As Boolean     ' マイルストーンのある行
+Private Const RM_NODE_D As Double = 7           ' 結合点（○）の直径（pt）
+Private Const RM_SNAP As Double = 9             ' 結合点どうしの最小の間隔。つながりの付く点は、この距離までの結合点にまとめる
+Private Const RM_GAP_PT As Double = 14          ' 矢線のすき間がこれより狭ければつなぐ
+Private Const RM_MERGE_DAYS As Long = 14        ' 14日までのすき間はつなぐ
+Private Const RM_VERT_TOL As Double = 6         ' 両端の x の差がこれまでなら、ダミーは結合点どうしをまっすぐ結ぶ
+Private rmN As Long, rmLbl() As String, rmPurp() As Long, rmS() As Long, rmSeq() As Long
 Private actRm() As Long         ' 作業 → ロードマップの行
-Private rmFyM As Long, rmY0 As Long, rmNFY As Long, rmX0 As Double, rmColW As Double
+Private rmFyM As Long, rmY0 As Long, rmNFY As Long, rmM0 As Long, rmNMon As Long
+Private rmX0 As Double, rmColW As Double, rmXR As Double
 Private rmAmt() As Double, rmTot() As Double, useAmt As Boolean
+Private rmY() As Double, rmPos() As Long        ' 行の矢線の y、行の並びの位置
+Private nSg As Long, sgRow() As Long, sgS() As Long, sgF() As Long, sgE() As Long, actSg() As Long   ' 矢線の区間
+Private sgXs() As Double, sgXe() As Double, sgShort() As Boolean
+Private nNd As Long, ndRow() As Long, ndX() As Double, ndKind() As Long        ' 結合点（1＝区間の端、2＝途中、3＝◆）
+Private nRl As Long, rlA() As Long, rlB() As Long, rlXa() As Double, rlXb() As Double   ' つながり
+Private rlSame() As Boolean, rlLate() As Boolean
+Private nOc As Long, ocRow() As Long, ocX1() As Double, ocX2() As Double      ' 行の使っている範囲
+Private nLs As Long, lsRow() As Long, lsLine() As Long, lsX1() As Double, lsX2() As Double   ' 文字の場所
 
 
 '==============================================================================
@@ -4290,20 +4303,25 @@ End Function
 
 
 '==============================================================================
-'  稟議用のロードマップ（A4横1枚）  v12
-'    ・まとめごと（まとめが空欄の作業は工事ごと）に1行。目的があれば目的ごとに分け、目的の中は始まりの早い順
-'    ・作業のある期間を帯で描く（14日までのすき間はつなぐ）。日数0の作業（マイルストーン）は◆と、その上に名前と日付
-'      （マイルストーンのある行は少し高くする。目盛りの右端からはみ出す名前は左へずらす）
-'    ・上に期の帯。目盛りは年度（「設定」の「年度の始まり」の月から。空欄なら4月）と月
+'  稟議用のロードマップ（A4横1枚。矢線図）  v12
+'    ・まとめごと（まとめが空欄の作業は工事ごと）に1行。目的があれば目的ごとに分け、目的の中は始まりの早い順。
+'      左は目的の列だけ。項目（まとめ・工事の名前）は矢線の上、期間は矢線の下に書く
+'    ・作業のある期間を ○→○ の矢線で描く（14日まで、または狭くて描けないすき間はつなぐ）。短いものは両端の○を
+'      つないだ形（⊂⊃）。日数0の作業（マイルストーン）は◆と、その右上に名前と日付
+'    ・つながり：作業の先行・後続を、行の矢線どうしのつながりにまとめ、組ごとに余裕の最も少ない1本を破線の矢印
+'      （ダミー）で描く。付く点は先行作業の終わり・後続作業の始まり（矢線の途中なら結合点を足す。近い結合点にはまとめる）。
+'      日がずれるときは、余裕の点線を引いてからダミー（全体工程の描き方と同じ）
+'    ・目盛りは年度（「設定」の「年度の始まり」の月から。空欄なら4月）と月。作業のある月が12か月までならその月だけ、
+'      それより長ければ最初の年度の初めから最後の年度の終わりまで。上に期の帯
 '    ・「金額」の列があれば、右に年度ごとの金額と合計、いちばん下に年度ごとの合計。年度をまたぐ作業の金額は、
 '      年度ごとの工事する日の数で分ける（工事する日がない作業は、始まりの年度）
 '==============================================================================
 Private Function DrawRoadmap() As String
     Dim nm As String, i As Long, k As Long, q As Long, r As Long, c As Long, f As Long, rw As Long, t0 As Single
     Dim sv As Variant, txt As String, unitTxt As String, minS As Long, maxE As Long, yE As Long, nMon As Long
-    Dim cP As Long, cI As Long, cT As Long, c0 As Long, cM As Long, lastCol As Long, nLv As Long
-    Dim rH1 As Long, rH2 As Long, rFirst As Long, rLastItem As Long, rTot As Long, rNote As Long, rB As Long
-    Dim vL() As Variant, vMon() As Variant, vAmt() As Variant, sumRow As Double
+    Dim cP As Long, c0 As Long, cM As Long, lastCol As Long, nLv As Long, mFirst As Long, mLast As Long
+    Dim rH1 As Long, rH2 As Long, rFirst As Long, rLastItem As Long, rTot As Long, rNote As Long
+    Dim k1 As Long, k2 As Long, vMon() As Variant, vAmt() As Variant, sumRow As Double
 
     nm = UniqueSheetName(ROADMAP_SHEET)
     curSheetName = nm
@@ -4313,7 +4331,7 @@ Private Function DrawRoadmap() As String
     Progress "ロードマップを作成中", True
     RoadRows
 
-    ' 目盛り：最初の作業の年度の初めから、最後の作業の年度の終わりまで（月の列）
+    ' 目盛り：作業のある月が12か月までならその月だけ。それより長ければ、最初の作業の年度の初めから最後の作業の年度の終わりまで
     sv = GetSettingValue("年度の始まり")
     rmFyM = 4
     If IsNum(sv) Then
@@ -4328,7 +4346,16 @@ Private Function DrawRoadmap() As String
     rmY0 = FiscalYear(minS)
     yE = FiscalYear(maxE)
     rmNFY = yE - rmY0 + 1
-    nMon = rmNFY * 12
+    mFirst = MonthIdx(minS)
+    mLast = MonthIdx(maxE)
+    If mLast - mFirst + 1 <= 12 Then
+        rmM0 = mFirst
+        rmNMon = mLast - mFirst + 1
+    Else
+        rmM0 = rmY0 * 12 + rmFyM - 1
+        rmNMon = rmNFY * 12
+    End If
+    nMon = rmNMon
     useAmt = False
     For i = 1 To nAct
         If actAmt(i) <> 0 Then useAmt = True
@@ -4348,24 +4375,20 @@ Private Function DrawRoadmap() As String
         .VerticalAlignment = xlCenter
     End With
 
-    ' 列：目的（あれば）・項目・期間・月の列・金額（年度ごと・合計）
-    c = 1
+    ' 列：目的（あれば）・月の列・金額（年度ごと・合計）
+    cP = 0
+    c0 = 1
     If usePurps Then
-        cP = c
-        c = c + 1
+        cP = 1
+        c0 = 2
     End If
-    cI = c
-    cT = c + 1
-    c0 = c + 2
     lastCol = c0 + nMon - 1
     If useAmt Then
         cM = lastCol + 1
         lastCol = cM + rmNFY
     End If
     If cP > 0 Then wsC.Columns(cP).ColumnWidth = 12
-    wsC.Columns(cI).ColumnWidth = 20
-    wsC.Columns(cT).ColumnWidth = 18
-    wsC.Range(wsC.Columns(c0), wsC.Columns(c0 + nMon - 1)).ColumnWidth = MaxD(1.6, 72 / nMon)
+    wsC.Range(wsC.Columns(c0), wsC.Columns(c0 + nMon - 1)).ColumnWidth = MaxD(1.6, 110 / nMon)
     If useAmt Then wsC.Range(wsC.Columns(cM), wsC.Columns(lastCol)).ColumnWidth = 11
 
     ' 行：表題・説明・すき間・期の帯・年度・月・項目…・合計・凡例
@@ -4383,9 +4406,7 @@ Private Function DrawRoadmap() As String
     wsC.Rows(3).RowHeight = 8
     If nLv > 0 Then wsC.Range(wsC.Rows(4), wsC.Rows(3 + nLv)).RowHeight = PHASE_ROW_HEIGHT
     wsC.Range(wsC.Rows(rH1), wsC.Rows(rH2)).RowHeight = 16
-    For q = 1 To rmN        ' マイルストーンのある行は、◆の上に名前を書くので高くする
-        If rmMile(rmSeq(q)) Then wsC.Rows(rFirst + q - 1).RowHeight = 30 Else wsC.Rows(rFirst + q - 1).RowHeight = 22
-    Next q
+    wsC.Range(wsC.Rows(rFirst), wsC.Rows(rLastItem)).RowHeight = 32    ' 矢線の上に項目、下に期間
     If rTot > 0 Then wsC.Rows(rTot).RowHeight = 22
 
     ' 表題と説明
@@ -4403,18 +4424,18 @@ Private Function DrawRoadmap() As String
     txt = txt & "作成日：" & Format(sv, "yyyy/mm/dd") & "　工期：" & RoadSpan(minS, maxE)
     wsC.Cells(2, 1).Value = txt
 
-    ' 見出し：目的・項目・期間（2行を結合）、年度（12か月を結合）と月、金額
+    ' 見出し：目的（2行を結合）、年度（目盛りの中の月を結合）と月、金額
     If cP > 0 Then HeadCell rH1, cP, rH2, cP, "目的"
-    HeadCell rH1, cI, rH2, cI, "項目"
-    HeadCell rH1, cT, rH2, cT, "期間"
     ReDim vMon(1 To 1, 1 To nMon)
     For f = 1 To rmNFY
         If rmFyM = 1 Then txt = (rmY0 + f - 1) & "年" Else txt = (rmY0 + f - 1) & "年度"
-        HeadCell rH1, c0 + (f - 1) * 12, rH1, c0 + f * 12 - 1, txt
-        For k = 1 To 12
-            vMon(1, (f - 1) * 12 + k) = ((rmFyM - 1 + k - 1) Mod 12) + 1
-        Next k
+        k1 = MaxL((rmY0 + f - 1) * 12 + rmFyM - 1, rmM0) - rmM0
+        k2 = MinL((rmY0 + f) * 12 + rmFyM - 2, rmM0 + nMon - 1) - rmM0
+        If k1 <= k2 Then HeadCell rH1, c0 + k1, rH1, c0 + k2, txt
     Next f
+    For k = 1 To nMon
+        vMon(1, k) = ((rmM0 + k - 1) Mod 12) + 1
+    Next k
     With wsC.Range(wsC.Cells(rH2, c0), wsC.Cells(rH2, c0 + nMon - 1))
         .Value = vMon
         .HorizontalAlignment = xlCenter
@@ -4431,29 +4452,18 @@ Private Function DrawRoadmap() As String
         HeadCell rH2, lastCol, rH2, lastCol, "合計"
     End If
 
-    ' 項目の行（目的・項目・期間・金額は配列でまとめて書く）
-    ReDim vL(1 To rmN, 1 To 2)
-    If useAmt Then ReDim vAmt(1 To rmN + 1, 1 To rmNFY + 1)
-    For q = 1 To rmN
-        rw = rmSeq(q)
-        vL(q, 1) = "'" & rmLbl(rw)
-        vL(q, 2) = "'" & RoadSpan(rmS(rw), rmE(rw))       ' 1日だけの「2027/2/23」が日付にならないように
-        If useAmt Then
+    ' 金額（配列でまとめて書く）
+    If useAmt Then
+        ReDim vAmt(1 To rmN + 1, 1 To rmNFY + 1)
+        For q = 1 To rmN
+            rw = rmSeq(q)
             sumRow = 0
             For f = 1 To rmNFY
                 If rmAmt(rw, f) <> 0 Then vAmt(q, f) = rmAmt(rw, f)
                 sumRow = sumRow + rmAmt(rw, f)
             Next f
             If sumRow <> 0 Then vAmt(q, rmNFY + 1) = sumRow
-        End If
-    Next q
-    wsC.Range(wsC.Cells(rFirst, cI), wsC.Cells(rLastItem, cT)).Value = vL
-    With wsC.Range(wsC.Cells(rFirst, cI), wsC.Cells(rLastItem, cI))
-        .IndentLevel = 1
-        .WrapText = True
-    End With
-    wsC.Range(wsC.Cells(rFirst, cT), wsC.Cells(rLastItem, cT)).HorizontalAlignment = xlCenter
-    If useAmt Then
+        Next q
         For f = 1 To rmNFY + 1
             vAmt(rmN + 1, f) = rmTot(f)
         Next f
@@ -4462,17 +4472,18 @@ Private Function DrawRoadmap() As String
             .NumberFormat = "#,##0"
         End With
         wsC.Range(wsC.Cells(rFirst, lastCol), wsC.Cells(rTot, lastCol)).Font.Bold = True
-        With wsC.Range(wsC.Cells(rTot, 1), wsC.Cells(rTot, cT))
-            .Merge
-            .Value = "合計"
-            .HorizontalAlignment = xlCenter
-            .Font.Bold = True
-        End With
         With wsC.Range(wsC.Cells(rTot, 1), wsC.Cells(rTot, lastCol))
             .Interior.Color = RGB(242, 242, 242)
             .Font.Bold = True
             .Borders(xlEdgeTop).LineStyle = xlDouble
         End With
+        If cP > 0 Then
+            wsC.Cells(rTot, cP).Value = "合計"
+            wsC.Cells(rTot, cP).HorizontalAlignment = xlCenter
+        Else
+            wsC.Cells(rTot, c0).Value = "合計"
+            wsC.Cells(rTot, c0).IndentLevel = 1
+        End If
     End If
 
     ' 目的（続く行を結合して塗る）
@@ -4494,12 +4505,14 @@ Private Function DrawRoadmap() As String
         .LineStyle = xlContinuous
         .Color = RGB(217, 217, 217)
     End With
-    For f = 1 To rmNFY
-        With wsC.Range(wsC.Cells(rH1, c0 + (f - 1) * 12), wsC.Cells(r, c0 + (f - 1) * 12)).Borders(xlEdgeLeft)
-            .LineStyle = xlContinuous
-            .Color = RGB(118, 118, 118)
-        End With
-    Next f
+    For k = 0 To nMon - 1
+        If k = 0 Or ((rmM0 + k) Mod 12) = rmFyM - 1 Then
+            With wsC.Range(wsC.Cells(rH1, c0 + k), wsC.Cells(r, c0 + k)).Borders(xlEdgeLeft)
+                .LineStyle = xlContinuous
+                .Color = RGB(118, 118, 118)
+            End With
+        End If
+    Next k
     With wsC.Range(wsC.Cells(rH1, 1), wsC.Cells(r, lastCol))
         With .Borders(xlInsideHorizontal)
             .LineStyle = xlContinuous
@@ -4526,13 +4539,6 @@ Private Function DrawRoadmap() As String
         .LineStyle = xlContinuous
         .Color = RGB(89, 89, 89)
     End With
-    For c = 2 To c0     ' 左の欄の区切り（目的・項目・期間・月の始まり。合計の行は結合しているので月の始まりだけ）
-        If c = c0 Then rB = r Else rB = rLastItem
-        With wsC.Range(wsC.Cells(rH1, c), wsC.Cells(rB, c)).Borders(xlEdgeLeft)
-            .LineStyle = xlContinuous
-            .Color = RGB(118, 118, 118)
-        End With
-    Next c
     If useAmt Then
         With wsC.Range(wsC.Cells(rH1, cM), wsC.Cells(r, cM)).Borders(xlEdgeLeft)
             .LineStyle = xlContinuous
@@ -4541,23 +4547,26 @@ Private Function DrawRoadmap() As String
         End With
     End If
 
-    ' 図形：期の帯・作業のある期間の帯・マイルストーン
+    ' 図形：期の帯 → 矢線図（矢線・つながり・結合点・◆・文字）
     rmX0 = wsC.Cells(rH2, c0).Left
     rmColW = wsC.Cells(rH2, c0).Width
+    rmXR = rmX0 + nMon * rmColW
+    ReDim rmY(1 To rmN): ReDim rmPos(1 To rmN)
+    For q = 1 To rmN
+        rmY(rmSeq(q)) = wsC.Rows(rFirst + q - 1).Top + 17
+        rmPos(rmSeq(q)) = q
+    Next q
     If nLv > 0 Then
-        wsC.Cells(4, 1).Value = "期"
-        wsC.Cells(4, 1).IndentLevel = 1
+        If cP > 0 Then
+            wsC.Cells(4, cP).Value = "期"
+            wsC.Cells(4, cP).IndentLevel = 1
+        End If
         RoadPhaseBars
     End If
-    For q = 1 To rmN
-        Progress "ロードマップ " & q & "/" & rmN
-        If rmMile(rmSeq(q)) Then        ' マイルストーンのある行は、帯を少し下にして上に名前の場所を空ける
-            RoadBars rmSeq(q), wsC.Rows(rFirst + q - 1).Top + 19
-        Else
-            RoadBars rmSeq(q), wsC.Rows(rFirst + q - 1).Top + 11
-        End If
-    Next q
-    wsC.Cells(rNote, 1).Value = "帯＝作業のある期間（14日までのすき間はつなぐ）　◆＝マイルストーン（日数0の作業）" & _
+    RoadNet
+    RoadDraw
+    wsC.Cells(rNote, 1).Value = "矢線（○→○）＝作業のある期間（上に項目、下に期間。14日までのすき間はつなぐ）" & _
+                               "　破線の矢印＝前後のつながり（ダミー）　点線＝余裕・待ち　◆＝マイルストーン" & _
                                IIf(useAmt, "　金額は年度ごとの工事する日の数で分けています", "")
     wsC.Cells(rNote, 1).Font.Color = RGB(89, 89, 89)
 
@@ -4589,29 +4598,24 @@ End Function
 
 ' ロードマップの行：目的とまとめ（まとめが空欄なら工事）の組ごと。並びは目的の順 → 始まりの早い順 → 出てきた順
 Private Sub RoadRows()
-    Dim dict As Object, i As Long, k As Long, m As Long, j As Long, key As String, s As Long, e As Long
+    Dim dict As Object, i As Long, k As Long, m As Long, j As Long, key As String
 
     Set dict = CreateObject("Scripting.Dictionary")
     rmN = 0
-    ReDim rmLbl(1 To nAct): ReDim rmPurp(1 To nAct): ReDim rmS(1 To nAct): ReDim rmE(1 To nAct)
-    ReDim rmSeq(1 To nAct): ReDim actRm(1 To nAct): ReDim rmMile(1 To nAct)
+    ReDim rmLbl(1 To nAct): ReDim rmPurp(1 To nAct): ReDim rmS(1 To nAct)
+    ReDim rmSeq(1 To nAct): ReDim actRm(1 To nAct)
     For i = 1 To nAct
         If Len(actGroup(i)) > 0 Then key = actPurpIdx(i) & "|G|" & actGroup(i) Else key = actPurpIdx(i) & "|K|" & actKouji(i)
-        s = actS(i)
-        e = LastDay(i)
         If Not dict.Exists(key) Then
             rmN = rmN + 1
             dict.Add key, rmN
             If Len(actGroup(i)) > 0 Then rmLbl(rmN) = actGroup(i) Else rmLbl(rmN) = actKouji(i)
             rmPurp(rmN) = actPurpIdx(i)
-            rmS(rmN) = s
-            rmE(rmN) = e
+            rmS(rmN) = actS(i)
         End If
         k = dict(key)
         actRm(i) = k
-        If s < rmS(k) Then rmS(k) = s
-        If e > rmE(k) Then rmE(k) = e
-        If actF(i) <= actS(i) Then rmMile(k) = True
+        If actS(i) < rmS(k) Then rmS(k) = actS(i)
     Next i
     For k = 1 To rmN
         m = k
@@ -4662,12 +4666,20 @@ Private Function FiscalYear(ByVal d As Long) As Long
     If Month(CDate(d)) < rmFyM Then FiscalYear = FiscalYear - 1
 End Function
 
-' ロードマップの日 d の左端の x 座標（月の列の中を日割り）
+' 月の通し番号（年×12＋月－1）
+Private Function MonthIdx(ByVal d As Long) As Long
+    MonthIdx = Year(CDate(d)) * 12 + Month(CDate(d)) - 1
+End Function
+
+' ロードマップの日 d の左端の x 座標（月の列の中を日割り。目盛りの外は端に寄せる）
 Private Function RoadX(ByVal d As Long) As Double
-    Dim mi As Long, dd As Date
+    Dim mi As Long, dd As Date, x As Double
     dd = CDate(d)
-    mi = (Year(dd) - rmY0) * 12 + Month(dd) - rmFyM       ' 目盛りの最初の月（rmY0 年の rmFyM 月）からの月数
-    RoadX = rmX0 + (mi + (Day(dd) - 1) / Day(DateSerial(Year(dd), Month(dd) + 1, 0))) * rmColW
+    mi = Year(dd) * 12 + Month(dd) - 1 - rmM0           ' 目盛りの最初の月からの月数
+    x = rmX0 + (mi + (Day(dd) - 1) / Day(DateSerial(Year(dd), Month(dd) + 1, 0))) * rmColW
+    If x < rmX0 Then x = rmX0
+    If x > rmXR Then x = rmXR
+    RoadX = x
 End Function
 
 ' 「2027/1/12～2/4」のような期間（年が違えば終わりにも年を付ける。1日だけなら1つ）
@@ -4678,6 +4690,15 @@ Private Function RoadSpan(ByVal s As Long, ByVal e As Long) As String
         RoadSpan = Format(CDate(s), "yyyy/m/d") & "～" & Format(CDate(e), "m/d")
     Else
         RoadSpan = Format(CDate(s), "yyyy/m/d") & "～" & Format(CDate(e), "yyyy/m/d")
+    End If
+End Function
+
+' 矢線の下の期間「1/19～1/29」（1日だけなら「2/23」）
+Private Function RoadSpanMD(ByVal s As Long, ByVal e As Long) As String
+    If e <= s Then
+        RoadSpanMD = Format(CDate(s), "m/d")
+    Else
+        RoadSpanMD = Format(CDate(s), "m/d") & "～" & Format(CDate(e), "m/d")
     End If
 End Function
 
@@ -4745,66 +4766,565 @@ Private Sub RoadPhaseBars()
     Next p
 End Sub
 
-' ロードマップの1行：作業のある期間を帯で（14日までのすき間はつなぐ）、マイルストーンを◆と名前で
-Private Sub RoadBars(ByVal rw As Long, ByVal y As Double)
-    Dim i As Long, n As Long, m As Long, j As Long, segS() As Long, segF() As Long, curS As Long, curF As Long
-    Dim s As Shape, clr As Long, x As Double, t As Shape, txt As String, w As Double
+' ---- ロードマップの矢線図：区間・結合点・つながりを決める ----
+' 区間：行ごとに、作業（日数0を除く）を始まりの順に並べ、14日まで、または狭い（RM_GAP_PT 未満の）すき間はつなぐ。
+' 区間の端の近く（RM_SNAP 未満）にある◆には端を合わせる。短い区間（RM_SNAP 未満）は⊂⊃で描く
+Private Sub RoadNet()
+    Dim rw As Long, i As Long, j As Long, n As Long, m As Long, k As Long, mem() As Long, xm As Double
+    Dim joinIt As Boolean, a As Long, v As Variant, cnt As Long, nLk As Long, dict As Object, key As String
+    Dim ev As String, ea As String, fa As Long, sb As Long, ra As Long, rb As Long
+    Dim lkEv() As String, lkEa() As String, lkFa() As Long, lkSb() As Long
 
-    clr = AutoColor(rmPurp(rw) - 1)
-    ReDim segS(1 To nAct): ReDim segF(1 To nAct)
-    For i = 1 To nAct
-        If actRm(i) = rw And actF(i) > actS(i) Then
-            n = n + 1
-            m = n                                   ' 始まりの順に並べる
-            Do While m > 1
-                If segS(m - 1) > actS(i) Then
-                    segS(m) = segS(m - 1)
-                    segF(m) = segF(m - 1)
-                    m = m - 1
-                Else
-                    Exit Do
+    ReDim sgRow(1 To nAct): ReDim sgS(1 To nAct): ReDim sgF(1 To nAct): ReDim sgE(1 To nAct)
+    ReDim sgXs(1 To nAct): ReDim sgXe(1 To nAct): ReDim sgShort(1 To nAct): ReDim actSg(1 To nAct)
+    ReDim mem(1 To nAct)
+    nSg = 0
+    For rw = 1 To rmN
+        n = 0
+        For i = 1 To nAct
+            If actRm(i) = rw And actF(i) > actS(i) Then
+                n = n + 1
+                m = n
+                Do While m > 1
+                    If actS(mem(m - 1)) > actS(i) Then
+                        mem(m) = mem(m - 1)
+                        m = m - 1
+                    Else
+                        Exit Do
+                    End If
+                Loop
+                mem(m) = i
+            End If
+        Next i
+        For j = 1 To n
+            i = mem(j)
+            joinIt = False
+            If j > 1 Then
+                If actS(i) - sgF(nSg) <= RM_MERGE_DAYS Then
+                    joinIt = True
+                ElseIf RoadX(actS(i)) - RoadX(sgF(nSg)) < RM_GAP_PT Then
+                    joinIt = True
                 End If
-            Loop
-            segS(m) = actS(i)
-            segF(m) = actF(i)
-        End If
+            End If
+            If joinIt Then
+                If actFd(i) > sgF(nSg) Then sgF(nSg) = actFd(i)
+                If actF(i) - 1 > sgE(nSg) Then sgE(nSg) = actF(i) - 1
+            Else
+                nSg = nSg + 1
+                sgRow(nSg) = rw
+                sgS(nSg) = actS(i)
+                sgF(nSg) = actFd(i)
+                sgE(nSg) = actF(i) - 1
+            End If
+            actSg(i) = nSg
+        Next j
+    Next rw
+    For k = 1 To nSg
+        sgXs(k) = RoadX(sgS(k))
+        sgXe(k) = RoadX(sgF(k))
+        For i = 1 To nAct
+            If actF(i) <= actS(i) And actRm(i) = sgRow(k) Then
+                xm = RoadX(actS(i))
+                If Abs(sgXe(k) - xm) < RM_SNAP And xm > sgXs(k) Then
+                    sgXe(k) = xm
+                ElseIf Abs(sgXs(k) - xm) < RM_SNAP And xm < sgXe(k) Then
+                    sgXs(k) = xm
+                End If
+            End If
+        Next i
+        sgShort(k) = (sgXe(k) - sgXs(k) < RM_SNAP)
+    Next k
+
+    ' つながり：行（の区間・◆）の組ごとに、余裕の最も少ない1本（同じなら終わりの遅い方）
+    cnt = 0
+    For a = 1 To nAct
+        cnt = cnt + preds(a).Count
+    Next a
+    ReDim lkEv(1 To cnt + 1): ReDim lkEa(1 To cnt + 1): ReDim lkFa(1 To cnt + 1): ReDim lkSb(1 To cnt + 1)
+    Set dict = CreateObject("Scripting.Dictionary")
+    nLk = 0
+    For a = 1 To nAct
+        For Each v In preds(a)
+            ev = RoadElem(CLng(v))
+            ea = RoadElem(a)
+            If ev <> ea Then
+                If actF(v) > actS(v) Then fa = actFd(v) Else fa = actS(v)
+                sb = actS(a)
+                key = ev & ">" & ea
+                If dict.Exists(key) Then
+                    j = dict(key)
+                    If sb - fa < lkSb(j) - lkFa(j) Or (sb - fa = lkSb(j) - lkFa(j) And fa > lkFa(j)) Then
+                        lkFa(j) = fa
+                        lkSb(j) = sb
+                    End If
+                Else
+                    nLk = nLk + 1
+                    lkEv(nLk) = ev
+                    lkEa(nLk) = ea
+                    lkFa(nLk) = fa
+                    lkSb(nLk) = sb
+                    dict.Add key, nLk
+                End If
+            End If
+        Next v
+    Next a
+
+    ' 結合点：区間の両端と◆（つながりの付く点は、下で足す）
+    nNd = 0
+    ReDim ndRow(1 To 2 * nSg + nAct + 2 * nLk + 2): ReDim ndX(1 To 2 * nSg + nAct + 2 * nLk + 2)
+    ReDim ndKind(1 To 2 * nSg + nAct + 2 * nLk + 2)
+    For k = 1 To nSg
+        AddRoadNode sgRow(k), sgXs(k), 1
+        AddRoadNode sgRow(k), sgXe(k), 1
+    Next k
+    For i = 1 To nAct
+        If actF(i) <= actS(i) Then AddRoadNode actRm(i), RoadX(actS(i)), 3
     Next i
-    j = 1
-    Do While j <= n
-        curS = segS(j)
-        curF = segF(j)
-        j = j + 1
-        Do While j <= n
-            If segS(j) - curF > 14 Then Exit Do
-            If segF(j) > curF Then curF = segF(j)
-            j = j + 1
-        Loop
-        Set s = wsC.Shapes.AddShape(msoShapeRectangle, RoadX(curS), y - 5, MaxD(RoadX(curF) - RoadX(curS), 2), 10)
-        s.Fill.Visible = msoTrue
-        s.Fill.Solid
-        s.Fill.ForeColor.RGB = clr
-        s.Line.Visible = msoFalse
-        s.Shadow.Visible = msoFalse
-        NameShape s, "B"
-    Loop
-    For i = 1 To nAct                               ' マイルストーン（日数0の作業）
-        If actRm(i) = rw And actF(i) <= actS(i) Then
+
+    nRl = 0
+    ReDim rlA(1 To nLk + 1): ReDim rlB(1 To nLk + 1): ReDim rlXa(1 To nLk + 1): ReDim rlXb(1 To nLk + 1)
+    ReDim rlSame(1 To nLk + 1): ReDim rlLate(1 To nLk + 1)
+    For j = 1 To nLk
+        ra = RoadElemRow(lkEv(j))
+        rb = RoadElemRow(lkEa(j))
+        nRl = nRl + 1
+        rlA(nRl) = ra
+        rlB(nRl) = rb
+        rlSame(nRl) = (ra = rb)
+        rlLate(nRl) = (lkFa(j) > lkSb(j))
+        If ra = rb Then             ' 同じ行：前の矢線の終点から、後の矢線の始点へ
+            rlXa(nRl) = RoadElemX(lkEv(j), True)
+            rlXb(nRl) = RoadElemX(lkEa(j), False)
+        Else
+            rlXa(nRl) = RoadAtPoint(lkEv(j), lkFa(j), True)
+            rlXb(nRl) = RoadAtPoint(lkEa(j), lkSb(j), False)
+        End If
+    Next j
+End Sub
+
+' 作業 i の要素（"S"＆区間の番号、日数0の作業は "M"＆作業の番号）
+Private Function RoadElem(ByVal i As Long) As String
+    If actF(i) > actS(i) Then RoadElem = "S" & actSg(i) Else RoadElem = "M" & i
+End Function
+
+Private Function RoadElemRow(ByVal e As String) As Long
+    If Left$(e, 1) = "S" Then RoadElemRow = sgRow(CLng(Mid$(e, 2))) Else RoadElemRow = actRm(CLng(Mid$(e, 2)))
+End Function
+
+' 要素の終点（atEnd）か始点の x（◆はその位置）
+Private Function RoadElemX(ByVal e As String, ByVal atEnd As Boolean) As Double
+    Dim id As Long
+    id = CLng(Mid$(e, 2))
+    If Left$(e, 1) = "M" Then
+        RoadElemX = RoadX(actS(id))
+    ElseIf atEnd Then
+        RoadElemX = sgXe(id)
+    Else
+        RoadElemX = sgXs(id)
+    End If
+End Function
+
+' つながりの付く点。先行側（isEnd）は作業の終わり、後続側は作業の始まり。区間の端の日ならその端、
+' 途中なら途中の結合点（両端から RM_SNAP 以上あける）。途中に余地がない区間は、近い方の端
+Private Function RoadAtPoint(ByVal e As String, ByVal d As Long, ByVal isEnd As Boolean) As Double
+    Dim id As Long, x As Double
+    id = CLng(Mid$(e, 2))
+    If Left$(e, 1) = "M" Then
+        RoadAtPoint = RoadX(actS(id))
+        Exit Function
+    End If
+    If isEnd Then
+        If d >= sgF(id) Then
+            RoadAtPoint = sgXe(id)
+            Exit Function
+        End If
+    Else
+        If d <= sgS(id) Then
+            RoadAtPoint = sgXs(id)
+            Exit Function
+        End If
+    End If
+    x = RoadX(d)
+    If sgXe(id) - sgXs(id) < 2 * RM_SNAP Then
+        If isEnd Then
+            If sgXe(id) - x <= x - sgXs(id) Then RoadAtPoint = sgXe(id) Else RoadAtPoint = sgXs(id)
+        Else
+            If x - sgXs(id) <= sgXe(id) - x Then RoadAtPoint = sgXs(id) Else RoadAtPoint = sgXe(id)
+        End If
+        Exit Function
+    End If
+    RoadAtPoint = RoadInner(sgRow(id), MinD(MaxD(x, sgXs(id) + RM_SNAP), sgXe(id) - RM_SNAP))
+End Function
+
+' 区間の途中の点：近く（RM_SNAP 未満）の途中の結合点・◆に付ける。無ければ結合点を足す
+Private Function RoadInner(ByVal rw As Long, ByVal x As Double) As Double
+    Dim k As Long, best As Long
+    For k = 1 To nNd
+        If ndRow(k) = rw And ndKind(k) <> 1 Then
+            If Abs(ndX(k) - x) < RM_SNAP Then
+                If best = 0 Then
+                    best = k
+                ElseIf Abs(ndX(k) - x) < Abs(ndX(best) - x) Then
+                    best = k
+                End If
+            End If
+        End If
+    Next k
+    If best > 0 Then
+        RoadInner = ndX(best)
+    Else
+        AddRoadNode rw, x, 2
+        RoadInner = x
+    End If
+End Function
+
+Private Sub AddRoadNode(ByVal rw As Long, ByVal x As Double, ByVal kind As Long)
+    nNd = nNd + 1
+    ndRow(nNd) = rw
+    ndX(nNd) = x
+    ndKind(nNd) = kind
+End Sub
+
+' ---- ロードマップの矢線図を描く ----
+'   1) 矢線：区間を、その中の結合点で区切って、区切りごとに矢印（短い区間は⊂⊃）
+'   2) つながり：同じ行は点線（間に別の矢線があれば上を回る）。別の行は、ほぼ同じ日なら縦のダミー（間の行の結合点を
+'      通るときは右に避ける）。日がずれるときは、先行の行で余裕の点線 → ダミー、または ダミー → 後続の行で余裕の点線。
+'      どちらの行も空いていなければ斜めのダミー。先行作業の終わる前に始まるものは赤
+'   3) 結合点（○）→ ◆ → 文字（◆の右上に名前と日付、矢線の上に項目、下に期間。同じ行の前の文字と重なるものは書かない）
+Private Sub RoadDraw()
+    Dim k As Long, j As Long, n As Long, m As Long, rw As Long, i As Long, s As Shape, t As Shape
+    Dim pts() As Double, y As Double, r As Double, clr As Long, gray As Long, red As Long, prevX As Double
+    Dim r1 As Double, r2 As Double, ra As Long, rb As Long, xa As Double, xb As Double, ya As Double, yb As Double
+    Dim radA As Double, radB As Double, dirY As Double, dx As Double, yt As Double, xs2 As Double, y2 As Double, y3 As Double
+    Dim dd As Double, drawn() As Boolean, ok As Boolean, x As Double, xl As Double, w As Double, txt As String
+
+    r = RM_NODE_D / 2
+    gray = RGB(89, 89, 89)
+    red = RGB(192, 0, 0)
+    nOc = 0
+    ReDim ocRow(1 To nSg + nRl + 1): ReDim ocX1(1 To nSg + nRl + 1): ReDim ocX2(1 To nSg + nRl + 1)
+    For k = 1 To nSg
+        AddRoadOcc sgRow(k), sgXs(k), sgXe(k)
+    Next k
+
+    ' 1) 矢線
+    ReDim pts(1 To nNd)
+    For k = 1 To nSg
+        Progress "ロードマップの矢線 " & k & "/" & nSg
+        rw = sgRow(k)
+        y = rmY(rw)
+        clr = AutoColor(rmPurp(rw) - 1)
+        If sgShort(k) Then
+            Set s = wsC.Shapes.AddShape(msoShapeRoundedRectangle, sgXs(k) - r, y - r, sgXe(k) - sgXs(k) + 2 * r, 2 * r)
+            s.Adjustments.Item(1) = 0.5
+            s.Fill.Visible = msoTrue
+            s.Fill.Solid
+            s.Fill.ForeColor.RGB = RGB(255, 255, 255)
+            s.Line.Visible = msoTrue
+            s.Line.ForeColor.RGB = clr
+            s.Line.Weight = 1.25
+            s.Shadow.Visible = msoFalse
+            NameShape s, "C"
+        Else
+            n = 0
+            For j = 1 To nNd                    ' 区間の中の結合点を左から順に
+                If ndRow(j) = rw Then
+                    If ndX(j) >= sgXs(k) - 0.5 And ndX(j) <= sgXe(k) + 0.5 Then
+                        n = n + 1
+                        m = n
+                        Do While m > 1
+                            If pts(m - 1) > ndX(j) Then
+                                pts(m) = pts(m - 1)
+                                m = m - 1
+                            Else
+                                Exit Do
+                            End If
+                        Loop
+                        pts(m) = ndX(j)
+                    End If
+                End If
+            Next j
+            If n > 0 Then
+                prevX = pts(1)
+                For j = 2 To n
+                    If pts(j) - prevX >= 0.5 Then
+                        r1 = RoadRad(RoadKindAt(rw, prevX))
+                        r2 = RoadRad(RoadKindAt(rw, pts(j)))
+                        If pts(j) - prevX > r1 + r2 + 1 Then DrawLine prevX + r1, y, pts(j) - r2, y, clr, 1.75, msoLineSolid, True
+                        prevX = pts(j)
+                    End If
+                Next j
+            End If
+        End If
+    Next k
+
+    ' 2) つながり
+    For j = 1 To nRl
+        Progress "ロードマップのつながり " & j & "/" & nRl
+        ra = rlA(j)
+        rb = rlB(j)
+        xa = rlXa(j)
+        xb = rlXb(j)
+        ya = rmY(ra)
+        yb = rmY(rb)
+        radA = RoadRad(RoadKindAt(ra, xa))
+        radB = RoadRad(RoadKindAt(rb, xb))
+        If rlSame(j) Then
+            If xb - xa > radA + radB + 1 Then
+                If RoadRowFree(ra, xa, xb) Then
+                    DrawLine xa + radA, ya, xb - radB, ya, gray, 0.9, msoLineRoundDot, False
+                    AddRoadOcc ra, xa, xb
+                Else
+                    yt = ya - r - 5
+                    DrawLine xa, ya - radA, xa, yt, gray, 0.75, msoLineDash, False
+                    DrawLine xa, yt, xb, yt, gray, 0.75, msoLineDash, False
+                    DrawLine xb, yt, xb, ya - radB, gray, 0.75, msoLineDash, True
+                End If
+            End If
+        Else
+            If yb > ya Then dirY = 1 Else dirY = -1
+            dx = xb - xa
+            If rlLate(j) Then
+                ' 先行作業の終わる前に始まる（工程データのチェック列にも指摘が出る）
+                RoadStraight xa, ya, radA, xb, yb, radB, red
+            ElseIf dx <= RM_VERT_TOL Then
+                If RoadClear(xa, ra, rb) And RoadClear(xb, ra, rb) Then
+                    RoadStraight xa, ya, radA, xb, yb, radB, gray
+                Else
+                    ' 間の行の結合点を通ってしまうときは、右に避ける
+                    xs2 = MaxD(xa, xb) + r + 5
+                    y2 = ya + dirY * (r + 6)
+                    y3 = yb - dirY * (r + 6)
+                    dd = Sqr((xs2 - xa) ^ 2 + (y2 - ya) ^ 2)
+                    DrawLine xa + (xs2 - xa) / dd * radA, ya + (y2 - ya) / dd * radA, xs2, y2, gray, 0.75, msoLineDash, False
+                    DrawLine xs2, y2, xs2, y3, gray, 0.75, msoLineDash, False
+                    dd = Sqr((xb - xs2) ^ 2 + (yb - y3) ^ 2)
+                    DrawLine xs2, y3, xb - (xb - xs2) / dd * radB, yb - (yb - y3) / dd * radB, gray, 0.75, msoLineDash, True
+                End If
+            Else
+                ok = False
+                If RoadRowFree(ra, xa, xb) Then
+                    If Not RoadNodeNear(ra, xb) Then ok = RoadClear(xb, ra, rb)
+                End If
+                If ok Then
+                    ' 先行の行で余裕（点線）を引いてから、後続へダミー
+                    DrawLine xa + radA, ya, xb, ya, gray, 0.9, msoLineRoundDot, False
+                    AddRoadOcc ra, xa, xb
+                    DrawLine xb, ya, xb, yb - dirY * radB, gray, 0.75, msoLineDash, True
+                Else
+                    If RoadRowFree(rb, xa, xb) Then
+                        If Not RoadNodeNear(rb, xa) Then ok = RoadClear(xa, ra, rb)
+                    End If
+                    If ok Then
+                        ' 後続の行へダミーを下ろしてから、余裕（点線）
+                        DrawLine xa, ya + dirY * radA, xa, yb, gray, 0.75, msoLineDash, True
+                        DrawLine xa, yb, xb - radB, yb, gray, 0.9, msoLineRoundDot, False
+                        AddRoadOcc rb, xa, xb
+                    Else
+                        RoadStraight xa, ya, radA, xb, yb, radB, gray
+                    End If
+                End If
+            End If
+        End If
+    Next j
+
+    ' 3) 結合点（○。◆と同じ点、短い区間の両端には描かない）
+    ReDim drawn(1 To nNd)
+    For k = 1 To nNd
+        If ndKind(k) <> 3 Then
+            ok = True
+            If RoadKindAt(ndRow(k), ndX(k)) = 3 Then ok = False
+            If RoadShortEnd(ndRow(k), ndX(k)) Then ok = False
+            For j = 1 To k - 1
+                If drawn(j) And ndRow(j) = ndRow(k) Then
+                    If Abs(ndX(j) - ndX(k)) < 0.5 Then ok = False
+                End If
+            Next j
+            If ok Then
+                drawn(k) = True
+                RoadNode ndX(k), rmY(ndRow(k))
+            End If
+        End If
+    Next k
+
+    ' ◆
+    For i = 1 To nAct
+        If actF(i) <= actS(i) Then
             x = RoadX(actS(i))
+            y = rmY(actRm(i))
             Set s = wsC.Shapes.AddShape(msoShapeDiamond, x - 5, y - 5, 10, 10)
             s.Fill.Visible = msoTrue
             s.Fill.Solid
-            s.Fill.ForeColor.RGB = RGB(192, 0, 0)
+            s.Fill.ForeColor.RGB = red
             s.Line.Visible = msoFalse
             s.Shadow.Visible = msoFalse
             NameShape s, "M"
+        End If
+    Next i
+
+    ' 文字：◆の右上に名前と日付（先に置く）→ 矢線の上に項目、下に期間（区間の中央）
+    nLs = 0
+    ReDim lsRow(1 To nAct + 2 * nSg + 1): ReDim lsLine(1 To nAct + 2 * nSg + 1)
+    ReDim lsX1(1 To nAct + 2 * nSg + 1): ReDim lsX2(1 To nAct + 2 * nSg + 1)
+    For i = 1 To nAct
+        If actF(i) <= actS(i) Then
+            x = RoadX(actS(i))
+            y = rmY(actRm(i))
             If Len(actDisp(i)) > 0 Then txt = OneLine("", actDisp(i)) Else txt = OneLine("", actName(i))
             txt = txt & " " & Format(CDate(actS(i)), "m/d")
             w = TextWidth(txt, 8) + 6
-            x = x - 4                                       ' 名前は◆の上に、◆の少し左から
-            If x + w > rmX0 + rmNFY * 12 * rmColW Then x = rmX0 + rmNFY * 12 * rmColW - w   ' 右端からはみ出さない
-            Set t = AddText(x, y - 11, txt, 8, RGB(192, 0, 0), False, 2, True)
+            xl = MinD(x + 6, rmXR - w)                  ' 右端からはみ出さない
+            If RoadLabelFree(actRm(i), 1, xl, xl + w) Then
+                AddRoadLabel actRm(i), 1, xl, xl + w
+                Set t = AddText(xl, y - 9, txt, 8, red, False, 2, True)
+            End If
         End If
     Next i
+    For k = 1 To nSg
+        Progress "ロードマップの文字 " & k & "/" & nSg
+        rw = sgRow(k)
+        y = rmY(rw)
+        x = (sgXs(k) + sgXe(k)) / 2
+        txt = OneLine("", rmLbl(rw))
+        w = TextWidth(txt, 8) + 6
+        xl = MinD(MaxD(x - w / 2, rmX0 + 2), rmXR - 2 - w)
+        If RoadLabelFree(rw, 1, xl, xl + w) Then
+            AddRoadLabel rw, 1, xl, xl + w
+            Set t = AddText(xl + w / 2, y - 9, txt, 8, AutoColor(rmPurp(rw) - 1), True, 2, True)
+        End If
+        txt = RoadSpanMD(sgS(k), sgE(k))
+        w = TextWidth(txt, 7) + 6
+        xl = MinD(MaxD(x - w / 2, rmX0 + 2), rmXR - 2 - w)
+        If RoadLabelFree(rw, 2, xl, xl + w) Then
+            AddRoadLabel rw, 2, xl, xl + w
+            Set t = AddText(xl + w / 2, y + 9, txt, 7, gray, True, 2)
+        End If
+    Next k
+End Sub
+
+' 結合点の種類：3＝◆がある、1＝○
+Private Function RoadKindAt(ByVal rw As Long, ByVal x As Double) As Long
+    Dim k As Long
+    RoadKindAt = 1
+    For k = 1 To nNd
+        If ndRow(k) = rw And ndKind(k) = 3 Then
+            If Abs(ndX(k) - x) < 0.5 Then RoadKindAt = 3
+        End If
+    Next k
+End Function
+
+' 線を結合点にかからないよう縮める長さ（◆は 5、○は半径）
+Private Function RoadRad(ByVal kind As Long) As Double
+    If kind = 3 Then RoadRad = 5 Else RoadRad = RM_NODE_D / 2
+End Function
+
+' 行の x1～x2 が空いているか（矢線・余裕の点線・◆が無い）
+Private Function RoadRowFree(ByVal rw As Long, ByVal x1 As Double, ByVal x2 As Double) As Boolean
+    Dim k As Long
+    For k = 1 To nOc
+        If ocRow(k) = rw Then
+            If ocX1(k) < x2 - 0.5 And x1 + 0.5 < ocX2(k) Then Exit Function
+        End If
+    Next k
+    For k = 1 To nNd
+        If ndRow(k) = rw And ndKind(k) = 3 Then
+            If x1 + 0.5 < ndX(k) And ndX(k) < x2 - 0.5 Then Exit Function
+        End If
+    Next k
+    RoadRowFree = True
+End Function
+
+' 行の x の近く（RM_NODE_D 未満）に結合点があるか
+Private Function RoadNodeNear(ByVal rw As Long, ByVal x As Double) As Boolean
+    Dim k As Long
+    For k = 1 To nNd
+        If ndRow(k) = rw Then
+            If Abs(ndX(k) - x) < RM_NODE_D Then
+                RoadNodeNear = True
+                Exit Function
+            End If
+        End If
+    Next k
+End Function
+
+' x の縦の線が、行 ra と rb の間の行の結合点を通らないか
+Private Function RoadClear(ByVal x As Double, ByVal ra As Long, ByVal rb As Long) As Boolean
+    Dim k As Long, p1 As Long, p2 As Long
+    p1 = MinL(rmPos(ra), rmPos(rb))
+    p2 = MaxL(rmPos(ra), rmPos(rb))
+    For k = 1 To nNd
+        If rmPos(ndRow(k)) > p1 And rmPos(ndRow(k)) < p2 Then
+            If Abs(ndX(k) - x) < RoadRad(ndKind(k)) + 1.5 Then Exit Function
+        End If
+    Next k
+    RoadClear = True
+End Function
+
+' 短い区間（⊂⊃）の端か
+Private Function RoadShortEnd(ByVal rw As Long, ByVal x As Double) As Boolean
+    Dim k As Long
+    For k = 1 To nSg
+        If sgShort(k) And sgRow(k) = rw Then
+            If Abs(sgXs(k) - x) < 0.5 Or Abs(sgXe(k) - x) < 0.5 Then
+                RoadShortEnd = True
+                Exit Function
+            End If
+        End If
+    Next k
+End Function
+
+' 結合点どうしを結ぶ破線の矢印（両端は円・◆にかからないよう縮める）
+Private Sub RoadStraight(ByVal x1 As Double, ByVal y1 As Double, ByVal r1 As Double, _
+                         ByVal x2 As Double, ByVal y2 As Double, ByVal r2 As Double, ByVal clr As Long)
+    Dim d As Double, ux As Double, uy As Double
+    d = Sqr((x2 - x1) ^ 2 + (y2 - y1) ^ 2)
+    If d <= r1 + r2 + 1 Then Exit Sub
+    ux = (x2 - x1) / d
+    uy = (y2 - y1) / d
+    DrawLine x1 + ux * r1, y1 + uy * r1, x2 - ux * r2, y2 - uy * r2, clr, 0.75, msoLineDash, True
+End Sub
+
+' ロードマップの結合点（番号なしの小さな○）
+Private Sub RoadNode(ByVal x As Double, ByVal y As Double)
+    Dim s As Shape
+    Set s = wsC.Shapes.AddShape(msoShapeOval, x - RM_NODE_D / 2, y - RM_NODE_D / 2, RM_NODE_D, RM_NODE_D)
+    s.Fill.Visible = msoTrue
+    s.Fill.Solid
+    s.Fill.ForeColor.RGB = RGB(255, 255, 255)
+    s.Line.Visible = msoTrue
+    s.Line.ForeColor.RGB = RGB(64, 64, 64)
+    s.Line.Weight = 0.75
+    s.Shadow.Visible = msoFalse
+    NameShape s, "N"
+End Sub
+
+Private Sub AddRoadOcc(ByVal rw As Long, ByVal x1 As Double, ByVal x2 As Double)
+    nOc = nOc + 1
+    If nOc > UBound(ocRow) Then
+        ReDim Preserve ocRow(1 To nOc + 16): ReDim Preserve ocX1(1 To nOc + 16): ReDim Preserve ocX2(1 To nOc + 16)
+    End If
+    ocRow(nOc) = rw
+    ocX1(nOc) = x1
+    ocX2(nOc) = x2
+End Sub
+
+' 文字の場所が空いているか（ln：1＝矢線の上、2＝下。前後 3pt あける）
+Private Function RoadLabelFree(ByVal rw As Long, ByVal ln As Long, ByVal x1 As Double, ByVal x2 As Double) As Boolean
+    Dim k As Long
+    For k = 1 To nLs
+        If lsRow(k) = rw And lsLine(k) = ln Then
+            If lsX1(k) < x2 + 3 And x1 < lsX2(k) + 3 Then Exit Function
+        End If
+    Next k
+    RoadLabelFree = True
+End Function
+
+Private Sub AddRoadLabel(ByVal rw As Long, ByVal ln As Long, ByVal x1 As Double, ByVal x2 As Double)
+    nLs = nLs + 1
+    lsRow(nLs) = rw
+    lsLine(nLs) = ln
+    lsX1(nLs) = x1
+    lsX2(nLs) = x2
 End Sub
 
 
@@ -5088,6 +5608,10 @@ End Function
 
 Private Function MaxD(ByVal a As Double, ByVal b As Double) As Double
     If a > b Then MaxD = a Else MaxD = b
+End Function
+
+Private Function MinD(ByVal a As Double, ByVal b As Double) As Double
+    If a < b Then MinD = a Else MinD = b
 End Function
 
 ' 工程データの右に、進み・遅れと予測の列を書く（実績が無ければ前の結果を消すだけ）
