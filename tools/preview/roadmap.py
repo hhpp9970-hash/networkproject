@@ -2,7 +2,8 @@
 計算し、A4 横1枚の完成イメージを描く。
 
 決めごと
-・まとめごと（まとめが空欄の作業は工事ごと）に1行。目的があれば目的ごとに分け、目的の中は始まりの早い順（同じなら出てきた順）
+・期・目的・まとめ（まとめが空欄の作業は工事ごと）の組ごとに1行。期ごとに行を分けて、次の期は前の期の下に並べる
+  （上の行に戻らない）。期の中は目的の順、目的の中は始まりの早い順（同じなら出てきた順）。左に期と目的の列
 ・矢線図：作業のある期間を ○→○ の矢線で描く（14日まで、または狭くて描けないすき間はつなぐ）。短い矢線は最小の長さで描く
 ・つながり：作業の先行・後続を、行（の矢線）どうしのつながりにまとめて点線の矢印（ダミー）で描く。同じ組は余裕の
   最も少ない1本。付く点は作業の終わり・始まりの日（近くの結合点にまとめる）。日がずれるときは余裕の点線を引いてからダミー
@@ -62,22 +63,28 @@ def last_day(S, F, i):
     return F[i] - 1 if F[i] > S[i] else S[i]
 
 
-def road_rows(acts, c, zn):
-    """VBA の RoadRows：目的とまとめ（まとめが空欄なら工事）の組ごと。並びは目的の順 → 始まりの早い順 → 出てきた順"""
+def road_rows(acts, c, zn, aph):
+    """VBA の RoadRows：期・目的・まとめ（まとめが空欄なら工事）の組ごと。期ごとに行を分け、次の期は下に並べる。
+    並びは期のかたまり（いちばん早い始まりの順）→ 目的の順 → 始まりの早い順 → 出てきた順"""
     S, F = c["S"], c["F"]
     rows, idx, act_rw = [], {}, []
     for i, a in enumerate(acts):
         g = a.get("group", "")
-        key = (zn["pidx"][i], "G" if g else "K", g or a["kouji"])
+        key = (aph[i], zn["pidx"][i], "G" if g else "K", g or a["kouji"])
         if key not in idx:
             idx[key] = len(rows)
-            rows.append(dict(label=g or a["kouji"], purp=zn["pidx"][i], s=S[i], e=last_day(S, F, i), mile=False))
+            rows.append(dict(label=g or a["kouji"], phase=aph[i], purp=zn["pidx"][i], s=S[i], e=last_day(S, F, i),
+                             mile=False))
         r = rows[idx[key]]
         r["s"] = min(r["s"], S[i])
         r["e"] = max(r["e"], last_day(S, F, i))
         r["mile"] = r["mile"] or F[i] <= S[i]
         act_rw.append(idx[key])
-    seq = sorted(range(len(rows)), key=lambda k: (rows[k]["purp"], rows[k]["s"], k))
+    blk = {}  # 期（0＝空欄）ごとのいちばん早い始まり
+    for i in range(len(acts)):
+        blk[aph[i]] = min(blk.get(aph[i], S[i]), S[i])
+    seq = sorted(range(len(rows)),
+                 key=lambda k: (blk[rows[k]["phase"]], rows[k]["phase"], rows[k]["purp"], rows[k]["s"], k))
     return rows, act_rw, seq
 
 
@@ -399,7 +406,7 @@ def draw_net(ax, acts, c, rows, act_rw, sg, nodes, links, miles, yrow, pos, road
 
 def render(acts, c, ph, zn, path, title, unit="千円", fy_m=4, year=False):
     S, F = c["S"], c["F"]
-    rows, act_rw, seq = road_rows(acts, c, zn)
+    rows, act_rw, seq = road_rows(acts, c, zn, ph["act_phase"])
     min_s, max_e = min(S), max(last_day(S, F, i) for i in range(len(acts)))
     y0, y_e = fiscal_year(min_s, fy_m), fiscal_year(max_e, fy_m)
     n_fy = y_e - y0 + 1
@@ -413,8 +420,13 @@ def render(acts, c, ph, zn, path, title, unit="千円", fy_m=4, year=False):
 
     # 列（pt）
     widths = []
+    use_ph = bool(ph["names"])  # 期の列（期を使っているとき）
+    if use_ph:
+        widths.append(8 * CH)
     if zn["puse"]:
         widths.append(12 * CH)
+    cq = 0 if use_ph else None
+    cp = (1 if use_ph else 0) if zn["puse"] else None
     c0 = len(widths)
     mon_w = max(1.6, 110 / n_mon) * CH  # 目盛りの列（月か年度。全部で110文字分。項目・期間は矢線の上下に書く）
     widths += [mon_w] * n_mon
@@ -471,8 +483,10 @@ def render(acts, c, ph, zn, path, title, unit="千円", fy_m=4, year=False):
             color="#333333")
 
     # 見出し
-    if zn["puse"]:
-        head(r_h1, 0, r_h2, 0, "目的")
+    if cq is not None:
+        head(r_h1, cq, r_h2, cq, "期")
+    if cp is not None:
+        head(r_h1, cp, r_h2, cp, "目的")
     # 目盛りの見出し：上は年度の範囲を1つのマスに、下は「年」なら年度、「月」なら月
     def fy_txt(y):
         return f"{y}年度" if fy_m != 1 else f"{y}年"
@@ -527,13 +541,19 @@ def render(acts, c, ph, zn, path, title, unit="千円", fy_m=4, year=False):
     x_right = xs[c0] + n_mon * mon_w
     sg, nodes, links, miles = road_net(acts, c, act_rw, len(rows), road_x)
     draw_net(ax, acts, c, rows, act_rw, sg, nodes, links, miles, yrow, pos, road_x, xs[c0], x_right)
-    if zn["puse"]:  # 目的（続く行を結合して塗る）
+    # 期・目的（続く行を結合して塗る。目的は期の中で）
+    for col, keyf, namef in ((cq, lambda k: rows[k]["phase"],
+                              lambda k: ph["names"][rows[k]["phase"] - 1] if rows[k]["phase"] else "共通"),
+                             (cp, lambda k: (rows[k]["phase"], rows[k]["purp"]),
+                              lambda k: zn["pnames"][rows[k]["purp"] - 1])):
+        if col is None:
+            continue
         q0 = 0
         for q in range(len(seq)):
-            if q == len(seq) - 1 or rows[seq[q + 1]]["purp"] != rows[seq[q]]["purp"]:
-                x, y, w, h = cell(r_first + q0, 0, r_first + q, 0)
+            if q == len(seq) - 1 or keyf(seq[q + 1]) != keyf(seq[q]):
+                x, y, w, h = cell(r_first + q0, col, r_first + q, col)
                 ax.add_patch(Rectangle((x, y), w, h, facecolor=PURP_FILL, edgecolor="none", zorder=0.8))
-                ax.text(x + w / 2, y + h / 2, zn["pnames"][rows[seq[q]]["purp"] - 1], fontsize=8, weight="bold",
+                ax.text(x + w / 2, y + h / 2, namef(seq[q]), fontsize=8, weight="bold",
                         color=NAVY, ha="center", va="center", zorder=2)
                 ax.plot([x, x + w], [y + h, y + h], color=MID, lw=0.6, zorder=1.2)
                 q0 = q + 1

@@ -248,6 +248,7 @@ Private Const RM_GAP_PT As Double = 14          ' 矢線のすき間がこれよ
 Private Const RM_MERGE_DAYS As Long = 14        ' 14日までのすき間はつなぐ
 Private Const RM_VERT_TOL As Double = 6         ' 両端の x の差がこれまでなら、ダミーは結合点どうしをまっすぐ結ぶ
 Private rmN As Long, rmLbl() As String, rmPurp() As Long, rmS() As Long, rmSeq() As Long
+Private rmPhase() As Long, rmBlkS() As Long     ' 行の期（0＝空欄）、期ごとのいちばん早い始まり
 Private actRm() As Long         ' 作業 → ロードマップの行
 Private rmFyM As Long, rmY0 As Long, rmNFY As Long, rmM0 As Long, rmNCol As Long
 Private rmYearScale As Boolean  ' 目盛り「年」（年度ごとの列）。False なら「月」
@@ -4399,8 +4400,9 @@ End Function
 
 '==============================================================================
 '  稟議用のロードマップ（A4横1枚。矢線図）  v12
-'    ・まとめごと（まとめが空欄の作業は工事ごと）に1行。目的があれば目的ごとに分け、目的の中は始まりの早い順。
-'      左は目的の列だけ。項目（まとめ・工事の名前）は矢線の上、期間は矢線の下に書く
+'    ・期・目的・まとめ（まとめが空欄の作業は工事ごと）の組ごとに1行。期ごとに行を分け、次の期は前の期の下に並べる
+'      （上の行に戻らない）。期の中は目的の順、目的の中は始まりの早い順。左は期と目的の列だけ。
+'      項目（まとめ・工事の名前）は矢線の上、期間は矢線の下に書く
 '    ・作業のある期間を ○→○ の矢線で描く（14日まで、または狭くて描けないすき間はつなぐ）。短いものは両端の○を
 '      つないだ形（⊂⊃）。日数0の作業（マイルストーン）は◆と、その右上に名前と日付
 '    ・つながり：作業の先行・後続を、行の矢線どうしのつながりにまとめ、組ごとに余裕の最も少ない1本を破線の矢印
@@ -4416,7 +4418,7 @@ End Function
 Private Function BuildRoadmapSheet() As String
     Dim nm As String, i As Long, k As Long, q As Long, r As Long, c As Long, f As Long, rw As Long, t0 As Single
     Dim sv As Variant, txt As String, unitTxt As String, minS As Long, maxE As Long, yE As Long, nCol As Long
-    Dim cP As Long, c0 As Long, cM As Long, lastCol As Long, nLv As Long, mFirst As Long, mLast As Long
+    Dim cQ As Long, cP As Long, c0 As Long, cM As Long, lastCol As Long, nLv As Long, mFirst As Long, mLast As Long
     Dim rH1 As Long, rH2 As Long, rFirst As Long, rLastItem As Long, rTot As Long, rNote As Long
     Dim k1 As Long, k2 As Long, vMon() As Variant, vAmt() As Variant, sumRow As Double
 
@@ -4477,18 +4479,24 @@ Private Function BuildRoadmapSheet() As String
         .VerticalAlignment = xlCenter
     End With
 
-    ' 列：目的（あれば）・目盛りの列（月か年度）・金額（年度ごと・合計）
+    ' 列：期（あれば）・目的（あれば）・目盛りの列（月か年度）・金額（年度ごと・合計）
+    cQ = 0
     cP = 0
     c0 = 1
+    If nPhase > 0 Then
+        cQ = c0
+        c0 = c0 + 1
+    End If
     If usePurps Then
-        cP = 1
-        c0 = 2
+        cP = c0
+        c0 = c0 + 1
     End If
     lastCol = c0 + nCol - 1
     If useAmt Then
         cM = lastCol + 1
         lastCol = cM + rmNFY
     End If
+    If cQ > 0 Then wsC.Columns(cQ).ColumnWidth = 8
     If cP > 0 Then wsC.Columns(cP).ColumnWidth = 12
     wsC.Range(wsC.Columns(c0), wsC.Columns(c0 + nCol - 1)).ColumnWidth = MaxD(1.6, 110 / nCol)
     If useAmt Then wsC.Range(wsC.Columns(cM), wsC.Columns(lastCol)).ColumnWidth = 11
@@ -4527,6 +4535,7 @@ Private Function BuildRoadmapSheet() As String
     wsC.Cells(2, 1).Value = txt
 
     ' 見出し：目的（2行を結合）、目盛り（上は年度の範囲を1つのマスに。下は「年」なら年度、「月」なら月）、金額
+    If cQ > 0 Then HeadCell rH1, cQ, rH2, cQ, "期"
     If cP > 0 Then HeadCell rH1, cP, rH2, cP, "目的"
     If rmNFY = 1 Then txt = FyText(rmY0) Else txt = FyText(rmY0) & "～" & FyText(rmY0 + rmNFY - 1)
     HeadCell rH1, c0, rH1, c0 + nCol - 1, txt
@@ -4575,22 +4584,34 @@ Private Function BuildRoadmapSheet() As String
             .Font.Bold = True
             .Borders(xlEdgeTop).LineStyle = xlDouble
         End With
-        If cP > 0 Then
-            wsC.Cells(rTot, cP).Value = "合計"
-            wsC.Cells(rTot, cP).HorizontalAlignment = xlCenter
+        If c0 > 1 Then                      ' 期・目的の列を1つにして「合計」
+            wsC.Range(wsC.Cells(rTot, 1), wsC.Cells(rTot, c0 - 1)).Merge
+            wsC.Cells(rTot, 1).Value = "合計"
+            wsC.Cells(rTot, 1).HorizontalAlignment = xlCenter
         Else
             wsC.Cells(rTot, c0).Value = "合計"
             wsC.Cells(rTot, c0).IndentLevel = 1
         End If
     End If
 
-    ' 目的（続く行を結合して塗る）
+    ' 期・目的（続く行を結合して塗る。目的は期の中で）
+    If cQ > 0 Then
+        k = 1
+        For q = 1 To rmN
+            If q = rmN Then
+                RoadPurpCell rFirst + k - 1, rFirst + q - 1, cQ, RoadPhaseText(rmPhase(rmSeq(q)))
+            ElseIf rmPhase(rmSeq(q + 1)) <> rmPhase(rmSeq(q)) Then
+                RoadPurpCell rFirst + k - 1, rFirst + q - 1, cQ, RoadPhaseText(rmPhase(rmSeq(q)))
+                k = q + 1
+            End If
+        Next q
+    End If
     If cP > 0 Then
         k = 1
         For q = 1 To rmN
             If q = rmN Then
                 RoadPurpCell rFirst + k - 1, rFirst + q - 1, cP, purpName(rmPurp(rmSeq(q)))
-            ElseIf rmPurp(rmSeq(q + 1)) <> rmPurp(rmSeq(q)) Then
+            ElseIf rmPurp(rmSeq(q + 1)) <> rmPurp(rmSeq(q)) Or rmPhase(rmSeq(q + 1)) <> rmPhase(rmSeq(q)) Then
                 RoadPurpCell rFirst + k - 1, rFirst + q - 1, cP, purpName(rmPurp(rmSeq(q)))
                 k = q + 1
             End If
@@ -4605,6 +4626,12 @@ Private Function BuildRoadmapSheet() As String
             .Color = RGB(217, 217, 217)
         End With
     End If
+    For c = 2 To c0 - 1     ' 期と目的の列の区切り
+        With wsC.Range(wsC.Cells(rH1, c), wsC.Cells(rLastItem, c)).Borders(xlEdgeLeft)
+            .LineStyle = xlContinuous
+            .Color = RGB(118, 118, 118)
+        End With
+    Next c
     For k = 0 To nCol - 1
         If k = 0 Then
             With wsC.Range(wsC.Cells(rH1, c0), wsC.Cells(r, c0)).Borders(xlEdgeLeft)
@@ -4662,9 +4689,9 @@ Private Function BuildRoadmapSheet() As String
         rmPos(rmSeq(q)) = q
     Next q
     If nLv > 0 Then
-        If cP > 0 Then
-            wsC.Cells(4, cP).Value = "期"
-            wsC.Cells(4, cP).IndentLevel = 1
+        If c0 > 1 Then
+            wsC.Cells(4, 1).Value = "期"
+            wsC.Cells(4, 1).IndentLevel = 1
         End If
         RoadPhaseBars
     End If
@@ -4701,32 +4728,40 @@ Private Function BuildRoadmapSheet() As String
     BuildRoadmapSheet = nm
 End Function
 
-' ロードマップの行：目的とまとめ（まとめが空欄なら工事）の組ごと。並びは目的の順 → 始まりの早い順 → 出てきた順
+' ロードマップの行：期・目的・まとめ（まとめが空欄なら工事）の組ごと。期ごとに行を分け、次の期は前の期の下に並べる
+' （上の行に戻らない）。並びは期のかたまり（いちばん早い始まりの順）→ 目的の順 → 始まりの早い順 → 出てきた順
 Private Sub RoadRows()
     Dim dict As Object, i As Long, k As Long, m As Long, j As Long, key As String
 
     Set dict = CreateObject("Scripting.Dictionary")
     rmN = 0
-    ReDim rmLbl(1 To nAct): ReDim rmPurp(1 To nAct): ReDim rmS(1 To nAct)
+    ReDim rmLbl(1 To nAct): ReDim rmPurp(1 To nAct): ReDim rmS(1 To nAct): ReDim rmPhase(1 To nAct)
     ReDim rmSeq(1 To nAct): ReDim actRm(1 To nAct)
+    ReDim rmBlkS(0 To nPhase)
+    For k = 0 To nPhase
+        rmBlkS(k) = 2147483647
+    Next k
     For i = 1 To nAct
-        If Len(actGroup(i)) > 0 Then key = actPurpIdx(i) & "|G|" & actGroup(i) Else key = actPurpIdx(i) & "|K|" & actKouji(i)
+        key = actPhaseIdx(i) & "|" & actPurpIdx(i)
+        If Len(actGroup(i)) > 0 Then key = key & "|G|" & actGroup(i) Else key = key & "|K|" & actKouji(i)
         If Not dict.Exists(key) Then
             rmN = rmN + 1
             dict.Add key, rmN
             If Len(actGroup(i)) > 0 Then rmLbl(rmN) = actGroup(i) Else rmLbl(rmN) = actKouji(i)
+            rmPhase(rmN) = actPhaseIdx(i)
             rmPurp(rmN) = actPurpIdx(i)
             rmS(rmN) = actS(i)
         End If
         k = dict(key)
         actRm(i) = k
         If actS(i) < rmS(k) Then rmS(k) = actS(i)
+        If actS(i) < rmBlkS(actPhaseIdx(i)) Then rmBlkS(actPhaseIdx(i)) = actS(i)
     Next i
     For k = 1 To rmN
         m = k
         Do While m > 1
             j = rmSeq(m - 1)
-            If rmPurp(k) < rmPurp(j) Or (rmPurp(k) = rmPurp(j) And rmS(k) < rmS(j)) Then
+            If RoadRowBefore(k, j) Then
                 rmSeq(m) = j
                 m = m - 1
             Else
@@ -4736,6 +4771,19 @@ Private Sub RoadRows()
         rmSeq(m) = k
     Next k
 End Sub
+
+' 行 a を行 b より前に並べるか（期のかたまりの始まり → 期 → 目的 → 始まり）
+Private Function RoadRowBefore(ByVal a As Long, ByVal b As Long) As Boolean
+    If rmBlkS(rmPhase(a)) <> rmBlkS(rmPhase(b)) Then
+        RoadRowBefore = (rmBlkS(rmPhase(a)) < rmBlkS(rmPhase(b)))
+    ElseIf rmPhase(a) <> rmPhase(b) Then
+        RoadRowBefore = (rmPhase(a) < rmPhase(b))
+    ElseIf rmPurp(a) <> rmPurp(b) Then
+        RoadRowBefore = (rmPurp(a) < rmPurp(b))
+    Else
+        RoadRowBefore = (rmS(a) < rmS(b))
+    End If
+End Function
 
 ' 年度ごとの金額：作業の金額を、年度ごとの工事する日の数で分ける（工事する日がない作業は始まりの年度）
 Private Sub RoadAmounts()
@@ -4769,6 +4817,11 @@ End Sub
 Private Function FiscalYear(ByVal d As Long) As Long
     FiscalYear = Year(CDate(d))
     If Month(CDate(d)) < rmFyM Then FiscalYear = FiscalYear - 1
+End Function
+
+' 行の期の名前（空欄の期は「共通」）
+Private Function RoadPhaseText(ByVal p As Long) As String
+    If p > 0 Then RoadPhaseText = phaseName(p) Else RoadPhaseText = "共通"
 End Function
 
 ' 年度の見出し「2026年度」（年度の始まりが1月なら「2026年」）
