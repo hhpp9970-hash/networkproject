@@ -248,7 +248,8 @@ Private Const RM_MERGE_DAYS As Long = 14        ' 14日までのすき間はつなぐ
 Private Const RM_VERT_TOL As Double = 6         ' 両端の x の差がこれまでなら、ダミーは結合点どうしをまっすぐ結ぶ
 Private rmN As Long, rmLbl() As String, rmPurp() As Long, rmS() As Long, rmSeq() As Long
 Private actRm() As Long         ' 作業 → ロードマップの行
-Private rmFyM As Long, rmY0 As Long, rmNFY As Long, rmM0 As Long, rmNMon As Long
+Private rmFyM As Long, rmY0 As Long, rmNFY As Long, rmM0 As Long, rmNCol As Long
+Private rmYearScale As Boolean  ' 目盛り「年」（年度ごとの列）。False なら「月」
 Private rmX0 As Double, rmColW As Double, rmXR As Double
 Private rmAmt() As Double, rmTot() As Double, useAmt As Boolean
 Private rmY() As Double, rmPos() As Long        ' 行の矢線の y、行の並びの位置
@@ -4311,14 +4312,15 @@ End Function
 '    ・つながり：作業の先行・後続を、行の矢線どうしのつながりにまとめ、組ごとに余裕の最も少ない1本を破線の矢印
 '      （ダミー）で描く。付く点は先行作業の終わり・後続作業の始まり（矢線の途中なら結合点を足す。近い結合点にはまとめる）。
 '      日がずれるときは、余裕の点線を引いてからダミー（全体工程の描き方と同じ）
-'    ・目盛りは年度（「設定」の「年度の始まり」の月から。空欄なら4月）と月。作業のある月が12か月までならその月だけ、
-'      それより長ければ最初の年度の初めから最後の年度の終わりまで。上に期の帯
+'    ・目盛り（縦のマス）は「設定」の「ロードマップの目盛り」で「月」（空欄も）か「年」。年度は「設定」の「年度の始まり」の
+'      月から（空欄なら4月）。月は年度と月の2段で、作業のある月が12か月までならその月だけ、それより長ければ最初の年度の
+'      初めから最後の年度の終わりまで。年は年度ごとの列。上に期の帯。合計の行は、目盛りの部分を1つのマスにする
 '    ・「金額」の列があれば、右に年度ごとの金額と合計、いちばん下に年度ごとの合計。年度をまたぐ作業の金額は、
 '      年度ごとの工事する日の数で分ける（工事する日がない作業は、始まりの年度）
 '==============================================================================
 Private Function DrawRoadmap() As String
     Dim nm As String, i As Long, k As Long, q As Long, r As Long, c As Long, f As Long, rw As Long, t0 As Single
-    Dim sv As Variant, txt As String, unitTxt As String, minS As Long, maxE As Long, yE As Long, nMon As Long
+    Dim sv As Variant, txt As String, unitTxt As String, minS As Long, maxE As Long, yE As Long, nCol As Long
     Dim cP As Long, c0 As Long, cM As Long, lastCol As Long, nLv As Long, mFirst As Long, mLast As Long
     Dim rH1 As Long, rH2 As Long, rFirst As Long, rLastItem As Long, rTot As Long, rNote As Long
     Dim k1 As Long, k2 As Long, vMon() As Variant, vAmt() As Variant, sumRow As Double
@@ -4331,7 +4333,9 @@ Private Function DrawRoadmap() As String
     Progress "ロードマップを作成中", True
     RoadRows
 
-    ' 目盛り：作業のある月が12か月までならその月だけ。それより長ければ、最初の作業の年度の初めから最後の作業の年度の終わりまで
+    ' 目盛り：「年」なら年度ごとの列。「月」は、作業のある月が12か月までならその月だけ。それより長ければ、
+    ' 最初の作業の年度の初めから最後の作業の年度の終わりまで
+    rmYearScale = (InStr(CellText(GetSettingValue("ロードマップの目盛り")), "年") > 0)
     sv = GetSettingValue("年度の始まり")
     rmFyM = 4
     If IsNum(sv) Then
@@ -4348,14 +4352,17 @@ Private Function DrawRoadmap() As String
     rmNFY = yE - rmY0 + 1
     mFirst = MonthIdx(minS)
     mLast = MonthIdx(maxE)
-    If mLast - mFirst + 1 <= 12 Then
+    If rmYearScale Then
+        rmM0 = 0
+        rmNCol = rmNFY
+    ElseIf mLast - mFirst + 1 <= 12 Then
         rmM0 = mFirst
-        rmNMon = mLast - mFirst + 1
+        rmNCol = mLast - mFirst + 1
     Else
         rmM0 = rmY0 * 12 + rmFyM - 1
-        rmNMon = rmNFY * 12
+        rmNCol = rmNFY * 12
     End If
-    nMon = rmNMon
+    nCol = rmNCol
     useAmt = False
     For i = 1 To nAct
         If actAmt(i) <> 0 Then useAmt = True
@@ -4375,20 +4382,20 @@ Private Function DrawRoadmap() As String
         .VerticalAlignment = xlCenter
     End With
 
-    ' 列：目的（あれば）・月の列・金額（年度ごと・合計）
+    ' 列：目的（あれば）・目盛りの列（月か年度）・金額（年度ごと・合計）
     cP = 0
     c0 = 1
     If usePurps Then
         cP = 1
         c0 = 2
     End If
-    lastCol = c0 + nMon - 1
+    lastCol = c0 + nCol - 1
     If useAmt Then
         cM = lastCol + 1
         lastCol = cM + rmNFY
     End If
     If cP > 0 Then wsC.Columns(cP).ColumnWidth = 12
-    wsC.Range(wsC.Columns(c0), wsC.Columns(c0 + nMon - 1)).ColumnWidth = MaxD(1.6, 110 / nMon)
+    wsC.Range(wsC.Columns(c0), wsC.Columns(c0 + nCol - 1)).ColumnWidth = MaxD(1.6, 110 / nCol)
     If useAmt Then wsC.Range(wsC.Columns(cM), wsC.Columns(lastCol)).ColumnWidth = 11
 
     ' 行：表題・説明・すき間・期の帯・年度・月・項目…・合計・凡例
@@ -4424,24 +4431,31 @@ Private Function DrawRoadmap() As String
     txt = txt & "作成日：" & Format(sv, "yyyy/mm/dd") & "　工期：" & RoadSpan(minS, maxE)
     wsC.Cells(2, 1).Value = txt
 
-    ' 見出し：目的（2行を結合）、年度（目盛りの中の月を結合）と月、金額
+    ' 見出し：目的（2行を結合）、目盛り（「月」は年度（目盛りの中の月を結合）と月、「年」は年度（2行を結合））、金額
     If cP > 0 Then HeadCell rH1, cP, rH2, cP, "目的"
-    ReDim vMon(1 To 1, 1 To nMon)
-    For f = 1 To rmNFY
-        If rmFyM = 1 Then txt = (rmY0 + f - 1) & "年" Else txt = (rmY0 + f - 1) & "年度"
-        k1 = MaxL((rmY0 + f - 1) * 12 + rmFyM - 1, rmM0) - rmM0
-        k2 = MinL((rmY0 + f) * 12 + rmFyM - 2, rmM0 + nMon - 1) - rmM0
-        If k1 <= k2 Then HeadCell rH1, c0 + k1, rH1, c0 + k2, txt
-    Next f
-    For k = 1 To nMon
-        vMon(1, k) = ((rmM0 + k - 1) Mod 12) + 1
-    Next k
-    With wsC.Range(wsC.Cells(rH2, c0), wsC.Cells(rH2, c0 + nMon - 1))
-        .Value = vMon
-        .HorizontalAlignment = xlCenter
-        .Font.Size = 8
-        .Interior.Color = RGB(242, 242, 242)
-    End With
+    If rmYearScale Then
+        For f = 1 To rmNFY
+            If rmFyM = 1 Then txt = (rmY0 + f - 1) & "年" Else txt = (rmY0 + f - 1) & "年度"
+            HeadCell rH1, c0 + f - 1, rH2, c0 + f - 1, txt
+        Next f
+    Else
+        ReDim vMon(1 To 1, 1 To nCol)
+        For f = 1 To rmNFY
+            If rmFyM = 1 Then txt = (rmY0 + f - 1) & "年" Else txt = (rmY0 + f - 1) & "年度"
+            k1 = MaxL((rmY0 + f - 1) * 12 + rmFyM - 1, rmM0) - rmM0
+            k2 = MinL((rmY0 + f) * 12 + rmFyM - 2, rmM0 + nCol - 1) - rmM0
+            If k1 <= k2 Then HeadCell rH1, c0 + k1, rH1, c0 + k2, txt
+        Next f
+        For k = 1 To nCol
+            vMon(1, k) = ((rmM0 + k - 1) Mod 12) + 1
+        Next k
+        With wsC.Range(wsC.Cells(rH2, c0), wsC.Cells(rH2, c0 + nCol - 1))
+            .Value = vMon
+            .HorizontalAlignment = xlCenter
+            .Font.Size = 8
+            .Interior.Color = RGB(242, 242, 242)
+        End With
+    End If
     If useAmt Then
         If Len(unitTxt) > 0 Then txt = "金額（" & unitTxt & "）" Else txt = "金額"
         HeadCell rH1, cM, rH1, lastCol, txt
@@ -4472,6 +4486,7 @@ Private Function DrawRoadmap() As String
             .NumberFormat = "#,##0"
         End With
         wsC.Range(wsC.Cells(rFirst, lastCol), wsC.Cells(rTot, lastCol)).Font.Bold = True
+        wsC.Range(wsC.Cells(rTot, c0), wsC.Cells(rTot, c0 + nCol - 1)).Merge     ' 目盛りの部分は1つのマスに
         With wsC.Range(wsC.Cells(rTot, 1), wsC.Cells(rTot, lastCol))
             .Interior.Color = RGB(242, 242, 242)
             .Font.Bold = True
@@ -4499,15 +4514,22 @@ Private Function DrawRoadmap() As String
         Next q
     End If
 
-    ' 罫線：月は薄い線、年度の境目は濃い線、行の境目は薄い線、外枠
+    ' 罫線：月は薄い線、年度の境目は濃い線（合計の行は結合しているので、目盛りの左端だけ下まで）、行の境目は薄い線、外枠
     r = MaxL(rLastItem, rTot)
-    With wsC.Range(wsC.Cells(rH2, c0), wsC.Cells(rLastItem, c0 + nMon - 1)).Borders(xlInsideVertical)
-        .LineStyle = xlContinuous
-        .Color = RGB(217, 217, 217)
-    End With
-    For k = 0 To nMon - 1
-        If k = 0 Or ((rmM0 + k) Mod 12) = rmFyM - 1 Then
-            With wsC.Range(wsC.Cells(rH1, c0 + k), wsC.Cells(r, c0 + k)).Borders(xlEdgeLeft)
+    If Not rmYearScale Then
+        With wsC.Range(wsC.Cells(rH2, c0), wsC.Cells(rLastItem, c0 + nCol - 1)).Borders(xlInsideVertical)
+            .LineStyle = xlContinuous
+            .Color = RGB(217, 217, 217)
+        End With
+    End If
+    For k = 0 To nCol - 1
+        If k = 0 Then
+            With wsC.Range(wsC.Cells(rH1, c0), wsC.Cells(r, c0)).Borders(xlEdgeLeft)
+                .LineStyle = xlContinuous
+                .Color = RGB(118, 118, 118)
+            End With
+        ElseIf rmYearScale Or ((rmM0 + k) Mod 12) = rmFyM - 1 Then
+            With wsC.Range(wsC.Cells(rH1, c0 + k), wsC.Cells(rLastItem, c0 + k)).Borders(xlEdgeLeft)
                 .LineStyle = xlContinuous
                 .Color = RGB(118, 118, 118)
             End With
@@ -4550,7 +4572,7 @@ Private Function DrawRoadmap() As String
     ' 図形：期の帯 → 矢線図（矢線・つながり・結合点・◆・文字）
     rmX0 = wsC.Cells(rH2, c0).Left
     rmColW = wsC.Cells(rH2, c0).Width
-    rmXR = rmX0 + nMon * rmColW
+    rmXR = rmX0 + nCol * rmColW
     ReDim rmY(1 To rmN): ReDim rmPos(1 To rmN)
     For q = 1 To rmN
         rmY(rmSeq(q)) = wsC.Rows(rFirst + q - 1).Top + 17
@@ -4671,12 +4693,19 @@ Private Function MonthIdx(ByVal d As Long) As Long
     MonthIdx = Year(CDate(d)) * 12 + Month(CDate(d)) - 1
 End Function
 
-' ロードマップの日 d の左端の x 座標（月の列の中を日割り。目盛りの外は端に寄せる）
+' ロードマップの日 d の左端の x 座標（月か年度の列の中を日割り。目盛りの外は端に寄せる）
 Private Function RoadX(ByVal d As Long) As Double
-    Dim mi As Long, dd As Date, x As Double
-    dd = CDate(d)
-    mi = Year(dd) * 12 + Month(dd) - 1 - rmM0           ' 目盛りの最初の月からの月数
-    x = rmX0 + (mi + (Day(dd) - 1) / Day(DateSerial(Year(dd), Month(dd) + 1, 0))) * rmColW
+    Dim mi As Long, dd As Date, x As Double, fy As Long, fs As Long, fe As Long
+    If rmYearScale Then
+        fy = FiscalYear(d)
+        fs = DateSerial(fy, rmFyM, 1)
+        fe = DateSerial(fy + 1, rmFyM, 1)
+        x = rmX0 + (fy - rmY0 + (d - fs) / (fe - fs)) * rmColW
+    Else
+        dd = CDate(d)
+        mi = Year(dd) * 12 + Month(dd) - 1 - rmM0       ' 目盛りの最初の月からの月数
+        x = rmX0 + (mi + (Day(dd) - 1) / Day(DateSerial(Year(dd), Month(dd) + 1, 0))) * rmColW
+    End If
     If x < rmX0 Then x = rmX0
     If x > rmXR Then x = rmXR
     RoadX = x

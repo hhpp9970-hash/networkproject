@@ -7,11 +7,14 @@
 ・つながり：作業の先行・後続を、行（の矢線）どうしのつながりにまとめて点線の矢印（ダミー）で描く。同じ組は余裕の
   最も少ない1本。付く点は作業の終わり・始まりの日（近くの結合点にまとめる）。日がずれるときは余裕の点線を引いてからダミー
 ・日数0の作業（マイルストーン）は◆と名前・日付
-・目盛りは年度（年度の始まりの月。既定は4月）と月。作業のある月が12か月までなら、その月だけ。それより長ければ、
-  最初の作業の年度の初めから、最後の作業の年度の終わりまで
+・目盛りは「月」（既定）か「年」（「設定」の「ロードマップの目盛り」）。月は年度（年度の始まりの月。既定は4月）と月の
+  2段で、作業のある月が12か月までならその月だけ、それより長ければ最初の作業の年度の初めから最後の作業の年度の終わりまで。
+  年は年度ごとの列
+・合計の行は、目盛りの部分を1つのマスにする
 ・金額は作業ごと。年度をまたぐ作業は、年度ごとの工事する日の数で分ける（工事する日がない作業は始まりの年度）
 
-使い方：python tools/preview/roadmap.py 出力先 [--big]（--big は 4期・約150件・4年の工程に金額を付けたもの）
+使い方：python tools/preview/roadmap.py 出力先 [--big] [--year]
+  --big は 4期・約150件・4年の工程に金額を付けたもの。--year は目盛り「年」（年度ごとの列）
 """
 import calendar
 import datetime as dt
@@ -394,13 +397,16 @@ def draw_net(ax, acts, c, rows, act_rw, sg, nodes, links, miles, yrow, pos, road
                         zorder=6)
 
 
-def render(acts, c, ph, zn, path, title, unit="千円", fy_m=4):
+def render(acts, c, ph, zn, path, title, unit="千円", fy_m=4, year=False):
     S, F = c["S"], c["F"]
     rows, act_rw, seq = road_rows(acts, c, zn)
     min_s, max_e = min(S), max(last_day(S, F, i) for i in range(len(acts)))
     y0, y_e = fiscal_year(min_s, fy_m), fiscal_year(max_e, fy_m)
     n_fy = y_e - y0 + 1
-    m0, n_mon = road_timeline(min_s, max_e, y0, n_fy, fy_m)
+    if year:  # 目盛り「年」：年度ごとの列
+        m0, n_mon = None, n_fy
+    else:
+        m0, n_mon = road_timeline(min_s, max_e, y0, n_fy, fy_m)
     use_amt = any(a.get("amount") for a in acts)
     if use_amt:
         amt, tot = road_amounts(acts, c, rows, act_rw, y0, n_fy, fy_m)
@@ -410,7 +416,7 @@ def render(acts, c, ph, zn, path, title, unit="千円", fy_m=4):
     if zn["puse"]:
         widths.append(12 * CH)
     c0 = len(widths)
-    mon_w = max(1.6, 110 / n_mon) * CH  # 月の列（全部で110文字分。項目・期間は矢線の上下に書く）
+    mon_w = max(1.6, 110 / n_mon) * CH  # 目盛りの列（月か年度。全部で110文字分。項目・期間は矢線の上下に書く）
     widths += [mon_w] * n_mon
     cm = len(widths)
     if use_amt:
@@ -450,9 +456,14 @@ def render(acts, c, ph, zn, path, title, unit="千円", fy_m=4):
         ax.text(x + w / 2, y + h / 2, txt, fontsize=8, color="white", weight="bold", ha="center", va="center", zorder=2)
 
     def road_x(d):  # VBA の RoadX（目盛りの外は端に寄せる）
-        d = dt.date.fromordinal(int(d))
-        mi = d.year * 12 + d.month - 1 - m0
-        x = xs[c0] + (mi + (d.day - 1) / calendar.monthrange(d.year, d.month)[1]) * mon_w
+        if year:  # 年度の列の中を日割り
+            fy = fiscal_year(int(d), fy_m)
+            fs, fe = dt.date(fy, fy_m, 1).toordinal(), dt.date(fy + 1, fy_m, 1).toordinal()
+            x = xs[c0] + (fy - y0 + (d - fs) / (fe - fs)) * mon_w
+        else:
+            d = dt.date.fromordinal(int(d))
+            mi = d.year * 12 + d.month - 1 - m0
+            x = xs[c0] + (mi + (d.day - 1) / calendar.monthrange(d.year, d.month)[1]) * mon_w
         return min(max(x, xs[c0]), xs[c0] + n_mon * mon_w)
 
     ax.text(10, ys[0] + 12, f"{title}　ロードマップ", fontsize=14, weight="bold", va="center")
@@ -462,15 +473,19 @@ def render(acts, c, ph, zn, path, title, unit="千円", fy_m=4):
     # 見出し
     if zn["puse"]:
         head(r_h1, 0, r_h2, 0, "目的")
-    for f in range(n_fy):  # 年度（目盛りの中にある月だけ結合）
-        k1 = max((y0 + f) * 12 + fy_m - 1, m0) - m0
-        k2 = min((y0 + f + 1) * 12 + fy_m - 2, m0 + n_mon - 1) - m0
-        if k1 <= k2:
-            head(r_h1, c0 + k1, r_h1, c0 + k2, f"{y0 + f}年度" if fy_m != 1 else f"{y0 + f}年")
-    for k in range(n_mon):
-        x, y, w, h = cell(r_h2, c0 + k, r_h2, c0 + k)
-        ax.add_patch(Rectangle((x, y), w, h, facecolor="#F2F2F2", edgecolor="none", zorder=0.5))
-        ax.text(x + w / 2, y + h / 2, str((m0 + k) % 12 + 1), fontsize=7, ha="center", va="center")
+    if year:  # 年度の列（見出しは2行を結合）
+        for f in range(n_fy):
+            head(r_h1, c0 + f, r_h2, c0 + f, f"{y0 + f}年度" if fy_m != 1 else f"{y0 + f}年")
+    else:
+        for f in range(n_fy):  # 年度（目盛りの中にある月だけ結合）
+            k1 = max((y0 + f) * 12 + fy_m - 1, m0) - m0
+            k2 = min((y0 + f + 1) * 12 + fy_m - 2, m0 + n_mon - 1) - m0
+            if k1 <= k2:
+                head(r_h1, c0 + k1, r_h1, c0 + k2, f"{y0 + f}年度" if fy_m != 1 else f"{y0 + f}年")
+        for k in range(n_mon):
+            x, y, w, h = cell(r_h2, c0 + k, r_h2, c0 + k)
+            ax.add_patch(Rectangle((x, y), w, h, facecolor="#F2F2F2", edgecolor="none", zorder=0.5))
+            ax.text(x + w / 2, y + h / 2, str((m0 + k) % 12 + 1), fontsize=7, ha="center", va="center")
     if use_amt:
         head(r_h1, cm, r_h1, cm + n_fy, f"金額（{unit}）" if unit else "金額")
         for f in range(n_fy):
@@ -479,10 +494,12 @@ def render(acts, c, ph, zn, path, title, unit="千円", fy_m=4):
 
     # 罫線
     r_end = r_tot if use_amt else r_last
-    for k in range(n_mon + 1):
+    for k in range(n_mon + 1):  # 年度の境目は濃い線、月は薄い線（合計の行は結合しているので、両端だけ下まで）
         x = xs[c0 + k]
-        if k == 0 or k == n_mon or (m0 + k) % 12 == fy_m - 1:  # 年度の境目は濃い線
+        if k == 0 or k == n_mon:
             ax.plot([x, x], [ys[r_h1], ys[r_end + 1]], color=MID, lw=0.8, zorder=1.2)
+        elif year or (m0 + k) % 12 == fy_m - 1:
+            ax.plot([x, x], [ys[r_h1], ys[r_last + 1]], color=MID, lw=0.8, zorder=1.2)
         else:
             ax.plot([x, x], [ys[r_h2], ys[r_last + 1]], color=GRID, lw=0.5, zorder=0.6)
     for r in range(r_first, r_end + 1):
@@ -584,6 +601,7 @@ def big_acts():
 if __name__ == "__main__":
     outdir = sys.argv[1]
     big = "--big" in sys.argv[2:]
+    year = "--year" in sys.argv[2:]
     if big:
         v3.set_calendar({})
         acts = big_acts()
@@ -593,7 +611,8 @@ if __name__ == "__main__":
     c = compute(acts, is_hol=v3.is_hol)
     ph = collect_phases(acts, c)
     zn = collect_zones(acts)
-    res = render(acts, c, ph, zn, f"{outdir}/roadmap{'_big' if big else ''}.png", "○○設備更新工事（サンプル）")
+    res = render(acts, c, ph, zn, f"{outdir}/roadmap{'_big' if big else ''}{'_year' if year else ''}.png",
+                 "○○設備更新工事（サンプル）", year=year)
     print(f"行 {len(res['rows'])}  年度 {res['y0']}～{res['y0'] + res['n_fy'] - 1}")
     for lbl, sp in res["rows"]:
         print(f"  {lbl:16s} {sp}")
