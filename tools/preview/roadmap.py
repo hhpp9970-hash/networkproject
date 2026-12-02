@@ -9,7 +9,7 @@
 ・日数0の作業（マイルストーン）は◆と名前・日付
 ・目盛りは「月」（既定）か「年」（「設定」の「ロードマップの目盛り」）。月は年度（年度の始まりの月。既定は4月）と月の
   2段で、作業のある月が12か月までならその月だけ、それより長ければ最初の作業の年度の初めから最後の作業の年度の終わりまで。
-  年は年度ごとの列
+  年は年度ごとの列。目盛りの上の見出しは、年度の範囲（2026年度～2029年度）を1つのマスに
 ・合計の行は、目盛りの部分を1つのマスにする
 ・金額は作業ごと。年度をまたぐ作業は、年度ごとの工事する日の数で分ける（工事する日がない作業は始まりの年度）
 
@@ -473,19 +473,16 @@ def render(acts, c, ph, zn, path, title, unit="千円", fy_m=4, year=False):
     # 見出し
     if zn["puse"]:
         head(r_h1, 0, r_h2, 0, "目的")
-    if year:  # 年度の列（見出しは2行を結合）
-        for f in range(n_fy):
-            head(r_h1, c0 + f, r_h2, c0 + f, f"{y0 + f}年度" if fy_m != 1 else f"{y0 + f}年")
-    else:
-        for f in range(n_fy):  # 年度（目盛りの中にある月だけ結合）
-            k1 = max((y0 + f) * 12 + fy_m - 1, m0) - m0
-            k2 = min((y0 + f + 1) * 12 + fy_m - 2, m0 + n_mon - 1) - m0
-            if k1 <= k2:
-                head(r_h1, c0 + k1, r_h1, c0 + k2, f"{y0 + f}年度" if fy_m != 1 else f"{y0 + f}年")
-        for k in range(n_mon):
-            x, y, w, h = cell(r_h2, c0 + k, r_h2, c0 + k)
-            ax.add_patch(Rectangle((x, y), w, h, facecolor="#F2F2F2", edgecolor="none", zorder=0.5))
-            ax.text(x + w / 2, y + h / 2, str((m0 + k) % 12 + 1), fontsize=7, ha="center", va="center")
+    # 目盛りの見出し：上は年度の範囲を1つのマスに、下は「年」なら年度、「月」なら月
+    def fy_txt(y):
+        return f"{y}年度" if fy_m != 1 else f"{y}年"
+    head(r_h1, c0, r_h1, c0 + n_mon - 1,
+         fy_txt(y0) if n_fy == 1 else f"{fy_txt(y0)}～{fy_txt(y0 + n_fy - 1)}")
+    for k in range(n_mon):
+        x, y, w, h = cell(r_h2, c0 + k, r_h2, c0 + k)
+        ax.add_patch(Rectangle((x, y), w, h, facecolor="#F2F2F2", edgecolor="none", zorder=0.5))
+        ax.text(x + w / 2, y + h / 2, fy_txt(y0 + k) if year else str((m0 + k) % 12 + 1), fontsize=7, ha="center",
+                va="center")
     if use_amt:
         head(r_h1, cm, r_h1, cm + n_fy, f"金額（{unit}）" if unit else "金額")
         for f in range(n_fy):
@@ -498,8 +495,8 @@ def render(acts, c, ph, zn, path, title, unit="千円", fy_m=4, year=False):
         x = xs[c0 + k]
         if k == 0 or k == n_mon:
             ax.plot([x, x], [ys[r_h1], ys[r_end + 1]], color=MID, lw=0.8, zorder=1.2)
-        elif year or (m0 + k) % 12 == fy_m - 1:
-            ax.plot([x, x], [ys[r_h1], ys[r_last + 1]], color=MID, lw=0.8, zorder=1.2)
+        elif year or (m0 + k) % 12 == fy_m - 1:  # 上の見出しは1つのマスなので、下の段から
+            ax.plot([x, x], [ys[r_h2], ys[r_last + 1]], color=MID, lw=0.8, zorder=1.2)
         else:
             ax.plot([x, x], [ys[r_h2], ys[r_last + 1]], color=GRID, lw=0.5, zorder=0.6)
     for r in range(r_first, r_end + 1):

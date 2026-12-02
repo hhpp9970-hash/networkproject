@@ -4314,7 +4314,8 @@ End Function
 '      日がずれるときは、余裕の点線を引いてからダミー（全体工程の描き方と同じ）
 '    ・目盛り（縦のマス）は「設定」の「ロードマップの目盛り」で「月」（空欄も）か「年」。年度は「設定」の「年度の始まり」の
 '      月から（空欄なら4月）。月は年度と月の2段で、作業のある月が12か月までならその月だけ、それより長ければ最初の年度の
-'      初めから最後の年度の終わりまで。年は年度ごとの列。上に期の帯。合計の行は、目盛りの部分を1つのマスにする
+'      初めから最後の年度の終わりまで。年は年度ごとの列。その上の見出しは年度の範囲（2026年度～2029年度）を1つのマスに。
+'      上に期の帯。合計の行は、目盛りの部分を1つのマスにする
 '    ・「金額」の列があれば、右に年度ごとの金額と合計、いちばん下に年度ごとの合計。年度をまたぐ作業の金額は、
 '      年度ごとの工事する日の数で分ける（工事する日がない作業は、始まりの年度）
 '==============================================================================
@@ -4431,37 +4432,25 @@ Private Function DrawRoadmap() As String
     txt = txt & "作成日：" & Format(sv, "yyyy/mm/dd") & "　工期：" & RoadSpan(minS, maxE)
     wsC.Cells(2, 1).Value = txt
 
-    ' 見出し：目的（2行を結合）、目盛り（「月」は年度（目盛りの中の月を結合）と月、「年」は年度（2行を結合））、金額
+    ' 見出し：目的（2行を結合）、目盛り（上は年度の範囲を1つのマスに。下は「年」なら年度、「月」なら月）、金額
     If cP > 0 Then HeadCell rH1, cP, rH2, cP, "目的"
-    If rmYearScale Then
-        For f = 1 To rmNFY
-            If rmFyM = 1 Then txt = (rmY0 + f - 1) & "年" Else txt = (rmY0 + f - 1) & "年度"
-            HeadCell rH1, c0 + f - 1, rH2, c0 + f - 1, txt
-        Next f
-    Else
-        ReDim vMon(1 To 1, 1 To nCol)
-        For f = 1 To rmNFY
-            If rmFyM = 1 Then txt = (rmY0 + f - 1) & "年" Else txt = (rmY0 + f - 1) & "年度"
-            k1 = MaxL((rmY0 + f - 1) * 12 + rmFyM - 1, rmM0) - rmM0
-            k2 = MinL((rmY0 + f) * 12 + rmFyM - 2, rmM0 + nCol - 1) - rmM0
-            If k1 <= k2 Then HeadCell rH1, c0 + k1, rH1, c0 + k2, txt
-        Next f
-        For k = 1 To nCol
-            vMon(1, k) = ((rmM0 + k - 1) Mod 12) + 1
-        Next k
-        With wsC.Range(wsC.Cells(rH2, c0), wsC.Cells(rH2, c0 + nCol - 1))
-            .Value = vMon
-            .HorizontalAlignment = xlCenter
-            .Font.Size = 8
-            .Interior.Color = RGB(242, 242, 242)
-        End With
-    End If
+    If rmNFY = 1 Then txt = FyText(rmY0) Else txt = FyText(rmY0) & "～" & FyText(rmY0 + rmNFY - 1)
+    HeadCell rH1, c0, rH1, c0 + nCol - 1, txt
+    ReDim vMon(1 To 1, 1 To nCol)
+    For k = 1 To nCol
+        If rmYearScale Then vMon(1, k) = "'" & FyText(rmY0 + k - 1) Else vMon(1, k) = ((rmM0 + k - 1) Mod 12) + 1
+    Next k
+    With wsC.Range(wsC.Cells(rH2, c0), wsC.Cells(rH2, c0 + nCol - 1))
+        .Value = vMon
+        .HorizontalAlignment = xlCenter
+        .Font.Size = 8
+        .Interior.Color = RGB(242, 242, 242)
+    End With
     If useAmt Then
         If Len(unitTxt) > 0 Then txt = "金額（" & unitTxt & "）" Else txt = "金額"
         HeadCell rH1, cM, rH1, lastCol, txt
         For f = 1 To rmNFY
-            If rmFyM = 1 Then txt = (rmY0 + f - 1) & "年" Else txt = (rmY0 + f - 1) & "年度"
-            HeadCell rH2, cM + f - 1, rH2, cM + f - 1, txt
+            HeadCell rH2, cM + f - 1, rH2, cM + f - 1, FyText(rmY0 + f - 1)
         Next f
         HeadCell rH2, lastCol, rH2, lastCol, "合計"
     End If
@@ -4528,8 +4517,8 @@ Private Function DrawRoadmap() As String
                 .LineStyle = xlContinuous
                 .Color = RGB(118, 118, 118)
             End With
-        ElseIf rmYearScale Or ((rmM0 + k) Mod 12) = rmFyM - 1 Then
-            With wsC.Range(wsC.Cells(rH1, c0 + k), wsC.Cells(rLastItem, c0 + k)).Borders(xlEdgeLeft)
+        ElseIf rmYearScale Or ((rmM0 + k) Mod 12) = rmFyM - 1 Then     ' 上の見出しは1つのマスなので、下の段から
+            With wsC.Range(wsC.Cells(rH2, c0 + k), wsC.Cells(rLastItem, c0 + k)).Borders(xlEdgeLeft)
                 .LineStyle = xlContinuous
                 .Color = RGB(118, 118, 118)
             End With
@@ -4686,6 +4675,11 @@ End Sub
 Private Function FiscalYear(ByVal d As Long) As Long
     FiscalYear = Year(CDate(d))
     If Month(CDate(d)) < rmFyM Then FiscalYear = FiscalYear - 1
+End Function
+
+' 年度の見出し「2026年度」（年度の始まりが1月なら「2026年」）
+Private Function FyText(ByVal y As Long) As String
+    If rmFyM = 1 Then FyText = y & "年" Else FyText = y & "年度"
 End Function
 
 ' 月の通し番号（年×12＋月－1）
