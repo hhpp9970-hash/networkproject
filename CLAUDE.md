@@ -60,7 +60,8 @@ Excel の VBA で、工事のネットワーク工程表（矢線式・時間軸
 
 ## マクロの構造
 
-公開している入口：`DrawNetworkSchedule`（作図）、`ExportSchedulePdf`（PDF）、`NS_ClickItem`（図形のクリック。OnAction）。
+公開している入口：`DrawNetworkSchedule`（作図）、`ExportSchedulePdf`（PDF。ロードマップは入れない）、
+`DrawRoadmap`（稟議用のロードマップ。工程表の作図とは別）、`NS_ClickItem`（図形のクリック。OnAction）。
 
 ```
 DrawNetworkSchedule
@@ -68,11 +69,21 @@ DrawNetworkSchedule
   → CalcDates →（PushSuccessors）→ CalcFloat → CheckLogic → CheckDates → CollectPhases → CollectZones
   → CollectGroups → LoadCompanyColors → CalcProgress → WriteResults → DeleteGeneratedSheets
   → DrawSheet(0：全体) →［DrawSheet(-1：詳細。期がなくまとめがあるとき)］→ DrawSheet(1..期の数) → SpeedOff → メッセージ
+  （DeleteGeneratedSheets はロードマップのシートを消さない）
 
 DrawSheet
   SetViewRange → AddGhosts → BuildSheetLinks → CreateChartSheet → AssignLanes → RegisterNodes
   → FitColumns（LayoutLabels）→ SetRowHeights → DrawGrid → DrawPhaseBars → DrawProgressLine
   → DrawItems → DrawLinks → DrawNodes → DrawLegend → FinishSheet
+
+DrawRoadmap（v12。別のマクロ）
+  （未反映のつなぎ・動かした○があれば先に DrawNetworkSchedule）→ SpeedOn → LoadHolidays → LoadData → BuildLinks
+  → SortByLinks → CalcDates → CalcFloat → CalcDrawEnds → CheckLogic → CheckDates → CollectPhases → CollectZones
+  → CollectGroups → DeleteRoadmapSheets → BuildRoadmapSheet → SpeedOff → メッセージ（工程データには書き込まない）
+
+BuildRoadmapSheet
+  RoadRows（行）→［RoadAmounts（年度ごとの金額）］→ シート・見出し・罫線 → RoadPhaseBars
+  → RoadNet（区間・つながり・結合点）→ RoadDraw（矢線・ダミー・○・◆・文字）→ 印刷の設定
 ```
 
 - 作業は `act*` の配列（1〜nAct）。`actS` ＝開始日、`actF` ＝**終了日の翌日**（矢線の終点）。日付はシリアル値（Long）
@@ -114,6 +125,32 @@ DrawSheet
   - 網掛け：土＝薄い青、日＝薄い赤（日単位も週単位も）、休工日＝斜線（段の行だけ）。曜日の文字は土＝青、日＝赤。
     臨時の工事日＝例外の日の表で ○ にした日（`IsExtraWorkDay`。曜日の決まりが ○ の日でも）＝薄い緑 RGB(198, 239, 206)
 
+- **ロードマップ（v12。社内の稟議用、A4横1枚。矢線図）**：別のマクロ `DrawRoadmap` で作る「ロードマップ」シート
+  （ユーザーの希望。工程表の作図では作らず、消しもしない）。行は期 × 目的 × まとめ（まとめが空欄なら工事）。
+  期ごとに行を分け、次の期は前の期の下に並べる（上の行に戻らない。ユーザーの希望）。並びは期のかたまりのいちばん早い始まり
+  （`rmBlkS`）→ 期 → 目的 → 始まり（`RoadRowBefore`）。左は期（空欄は「共通」）と目的の列だけ（ユーザーの希望）。
+  項目名は矢線の上、期間（m/d～m/d）は下（行の高さ 32pt）
+  - 区間：行ごとに作業を始まりの順に並べ、14日まで、または `RM_GAP_PT`（14pt）未満のすき間はつなぐ。終点は `actFd`。
+    近くの◆に端を合わせる。`RM_SNAP`（9pt）未満の短い区間は⊂⊃（角の丸い四角）
+  - つながり：作業の先行・後続を、行の要素（区間か◆）の組ごとに余裕の最も少ない1本（`AddLink` と同じ決め方）。付く点は
+    先行作業の終わり・後続作業の始まり。区間の端の日ならその端、途中なら途中の結合点（両端から `RM_SNAP` 以上あけ、近い
+    途中の結合点にはまとめる）。途中に余地がない区間は近い方の端。ダミーの引き方は全体工程の `LinkItems` と同じ考え
+    （ほぼ同じ日＝縦、ずれる＝余裕の点線＋縦、空いていなければ斜め、間の行の結合点を通るときは右に避ける）
+  - 目盛り（縦のマス）は「設定」の「ロードマップの目盛り」で「月」（空欄も）か「年」（`rmYearScale`。年度ごとの列）。年度は `rmFyM`＝「設定」の「年度の始まり」（空欄なら4月）。「月」は年度と月の2段で、
+    作業のある月が12か月までならその月だけ、それより長ければ年度の初めから終わりまで（`rmM0`・`rmNCol`）。
+    その上の見出しは年度の範囲（2026年度～2029年度）を1つのマスに結合（`FyText`）。目盛りの列は全部で 110 文字分。
+    上に期の帯。合計の行も目盛りの部分を1つのマスに結合（どちらもユーザーの希望）
+  - 工程データの「金額」があれば年度ごとの金額と合計（年度ごとの工事する日の数で分ける。工事する日がない作業は始まりの年度）。
+    端数は行ごとに年度の順に足した額を四捨五入して配る（`RoundAmt`。年度の金額を足すと行の合計・いちばん下の合計に合う）。
+    数値として読めない金額（文字・エラー値）は `actAmtBad`：チェック列に指摘、その行の合計といちばん下の合計を赤い※
+    （未確定）、下に工程データの行。単位は「設定」の「金額の単位」
+  - 文字：◆の名前 → 項目（区間の中央・始点から・終点まで）→ 1つも書けなかった行は最初の矢線の左・矢線の下の段・重なっても上
+    （どの行にも項目名を1つは出す。レビューの指摘）→ 期間。同じ行で日程が逆転したつながりは、上を回る赤の破線
+  - 作るときは「ロードマップ（作成中）」（`ROADMAP_TMP` の目印）で最後まで作ってから前のものを消して名前を変える。
+    中止・エラーなら作りかけを消し、前のロードマップは残す
+  - 金額が入るので、シートに `ROADMAP_MARK` の名前を付け、`ExportSchedulePdf` では除く。PDF にするときは出すシートだけを
+    `Select Replace:=True` で選び直してから出す（ほかのシートも選ばれていると、まとめて PDF に入るため。レビューの指摘）
+
 ## Python のプレビュー（tools/preview）
 
 VBA を Excel で動かせないので、計算と配置を Python でなぞって確かめてきた。ファイルの番号は版の名残で、
@@ -124,11 +161,14 @@ VBA を Excel で動かせないので、計算と配置を Python でなぞっ�
   サンプルの日程は `tools/sample_calendar.json`（`network_logic3.set_calendar`）の休工日を飛ばして組む
 - `python tools/preview/test_progress.py` … 進捗の計算を、VBA を写した関数と 3000 通り突き合わせる
 - `python tools/preview/big_sample.py` … 4期・156件の工程で、シートごとの項目・結合点・図形のおおよその数
+- `python tools/preview/roadmap.py 出力先` … ロードマップ（サンプル）。`--big` で 4期・156件（金額は乱数）の例、
+  `--year` で目盛り「年」
+  ＝`images/完成イメージ_ロードマップ.png`（big_sample の作業IDの重なりは、この中で直して使う）
 - 必要なもの：Python 3.9 以上、matplotlib、openpyxl、日本語フォント（Noto Sans CJK JP、なければ 游ゴシック／メイリオ）
 
 ## 残っていること・次の候補
 
-- v9～v11 は Excel ではまだ試していない（v9 は構文エラーを直した直後）。かかった時間の表示を見て、重いシートに絞って直す
+- v9～v12 は Excel ではまだ試していない（v9 は構文エラーを直した直後）。かかった時間の表示を見て、重いシートに絞って直す
 - 候補：開いているシートだけ作り直す（他のシートの○の扱いに注意）、何年にもわたる全体工程の月単位の目盛り、
   図形を減らす（クリック用の透明な枠など）
 - 既知の見た目の問題：段に1つだけの作業の文字が矢線より長いと、端の○から下りる縦の帯と重なることがある
