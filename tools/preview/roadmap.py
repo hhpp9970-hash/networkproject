@@ -110,8 +110,20 @@ def road_amounts(acts, c, rows, act_rw, y0, n_fy, fy_m):
                 amt[act_rw[i]][f] += A * wf / w
             elif fs <= S[i] < fe:
                 amt[act_rw[i]][f] += A
+    for r in amt:  # VBA と同じ：行ごとに年度の順に足した額を四捨五入し、その差をその年度の金額にする
+        cum = prev = 0.0
+        for f in range(n_fy):
+            cum += r[f]
+            cr = round_amt(cum)
+            r[f] = cr - prev
+            prev = cr
     tot = [sum(r[f] for r in amt) for f in range(n_fy)]
     return amt, tot + [sum(tot)]
+
+
+def round_amt(x):
+    """VBA の RoundAmt（0 から遠い方へ）"""
+    return math.floor(x + 0.5 + 1e-9) if x >= 0 else -math.floor(-x + 0.5 + 1e-9)
 
 
 RM_NODE_D = 7.0      # 結合点（○）の直径（pt）
@@ -319,6 +331,12 @@ def draw_net(ax, acts, c, rows, act_rw, sg, nodes, links, miles, yrow, pos, road
         ra, rb, xa, xb = L["ra"], L["rb"], L["xa"], L["xb"]
         ya, yb = yrow[ra], yrow[rb]
         rA, rB = rad(kind_at(ra, xa)), rad(kind_at(rb, xb))
+        if L["same"] and L["late"]:  # 同じ行で日程が逆転：上を回る赤の破線
+            yt = ya - r - 6
+            _line(ax, xa, ya - rA, xa, yt, RED, 1, "dash", False)
+            _line(ax, xa, yt, xb, yt, RED, 1, "dash", False)
+            _line(ax, xb, yt, xb, ya - rB, RED, 1, "dash", True)
+            continue
         if L["same"]:  # 同じ行：前の矢線の終点から後の矢線の始点まで点線（間に別の矢線があれば上を回る）
             if xb - xa > rA + rB + 1:
                 if row_free(ra, xa, xb):
@@ -374,14 +392,34 @@ def draw_net(ax, acts, c, rows, act_rw, sg, nodes, links, miles, yrow, pos, road
         ax.add_patch(Polygon([(x, y - 5), (x + 5, y), (x, y + 5), (x - 5, y)], closed=True, facecolor=MILE,
                              edgecolor="none", zorder=6))
 
-    # 5) 文字：矢線の上に項目、下に期間（区間の中央。同じ行の前の文字と重なるものは書かない）。
-    #    ◆の右上に名前と日付（先に置く）
+    # 5) 文字（VBA の RoadDraw と同じ順）：◆の右上に名前と日付 → 矢線の上に項目（中央・始点から・終点まで）
+    #    → 項目が1つも書けなかった行は、最初の矢線（◆）の左、矢線の下の段、それでもだめなら重なっても上に
+    #    → 矢線の下に期間（中央・始点から・終点まで。入らなければ書かない）
     up = [[] for _ in rows]
     lo = [[] for _ in rows]
 
     def free(lst, x1, x2):
         return not any(a1 < x2 + 3 and x1 < a2 + 3 for a1, a2 in lst)
 
+    def lab_x(x1, x2, m, w):  # VBA の RoadLabelX
+        x = (x1 + x2) / 2 - w / 2 if m == 1 else (x1 - r if m == 2 else x2 + r - w)
+        return min(max(x, x_left + 2), x_right - 2 - w)
+
+    def put_name(rw, line, xl, w, txt):
+        (up if line == 1 else lo)[rw].append((xl, xl + w))
+        ax.text(xl + w / 2, yrow[rw] + (-9 if line == 1 else 9), txt, fontsize=7.5,
+                color=PALETTE[(rows[rw]["purp"] - 1) % 8], weight="bold", ha="center", va="center", zorder=6)
+
+    first_sg, first_l, first_m = {}, {rw: x_right for rw in range(len(rows))}, {}
+    for k in range(len(sg) - 1, -1, -1):
+        first_sg[sg[k]["row"]] = k
+    for g in sg:
+        first_l[g["row"]] = min(first_l[g["row"]], g["xs"] - r)
+    for i in miles:
+        rw, x = act_rw[i], road_x(S[i])
+        first_l[rw] = min(first_l[rw], x - 5)
+        if rw not in first_m or x < road_x(S[first_m[rw]]):
+            first_m[rw] = i
     for i in miles:
         x, y = road_x(S[i]), yrow[act_rw[i]]
         nm = (acts[i].get("disp") or acts[i]["name"]).replace("\n", " ")
@@ -391,17 +429,53 @@ def draw_net(ax, acts, c, rows, act_rw, sg, nodes, links, miles, yrow, pos, road
         if free(up[act_rw[i]], xl, xl + w):
             up[act_rw[i]].append((xl, xl + w))
             ax.text(xl, y - 9, txt, fontsize=7.5, color=MILE, weight="bold", va="center", zorder=6)
-    for g in sg:
-        rw, y = g["row"], yrow[g["row"]]
-        xc = (g["xs"] + g["xe"]) / 2
-        for txt, fs, dy, lst, clr, wt in ((rows[rw]["label"], 8, -9, up, PALETTE[(rows[rw]["purp"] - 1) % 8], "bold"),
-                                          (span_text_md(g["s"], g["e"]), 7, 9, lo, DARK, "normal")):
-            w = v5.tw(txt, fs) + 6
-            xl = min(max(xc - w / 2, x_left + 2), x_right - 2 - w)
-            if free(lst[rw], xl, xl + w):
-                lst[rw].append((xl, xl + w))
-                ax.text(xl + w / 2, y + dy, txt, fontsize=fs - 0.5, color=clr, weight=wt, ha="center", va="center",
-                        zorder=6)
+    done = set()
+    for g in sg:  # 項目（矢線の上）
+        rw = g["row"]
+        txt = rows[rw]["label"]
+        w = v5.tw(txt, 8) + 6
+        for m in (1, 2, 3):
+            xl = lab_x(g["xs"], g["xe"], m, w)
+            if free(up[rw], xl, xl + w):
+                put_name(rw, 1, xl, w, txt)
+                done.add(rw)
+                break
+    for rw in range(len(rows)):  # 項目が1つも書けなかった行
+        if rw in done:
+            continue
+        txt = rows[rw]["label"]
+        w = v5.tw(txt, 8) + 6
+        left = min(max(first_l[rw] - 3 - w, x_left + 2), x_right - 2 - w)
+        if free(up[rw], left, left + w):
+            put_name(rw, 1, left, w, txt)
+            continue
+        placed = False
+        for m in (1, 2, 3, 4):
+            if m == 4:
+                xl = left
+            elif rw in first_sg:
+                g = sg[first_sg[rw]]
+                xl = lab_x(g["xs"], g["xe"], m, w)
+            else:
+                x = road_x(S[first_m[rw]])
+                xl = lab_x(x, x, 1, w)
+            if free(lo[rw], xl, xl + w):
+                put_name(rw, 2, xl, w, txt)
+                placed = True
+                break
+        if not placed:
+            xl = lab_x(sg[first_sg[rw]]["xs"], sg[first_sg[rw]]["xe"], 1, w) if rw in first_sg else left
+            put_name(rw, 1, xl, w, txt)
+    for g in sg:  # 期間（矢線の下）
+        rw = g["row"]
+        txt = span_text_md(g["s"], g["e"])
+        w = v5.tw(txt, 7) + 6
+        for m in (1, 2, 3):
+            xl = lab_x(g["xs"], g["xe"], m, w)
+            if free(lo[rw], xl, xl + w):
+                lo[rw].append((xl, xl + w))
+                ax.text(xl + w / 2, yrow[rw] + 9, txt, fontsize=6.5, color=DARK, ha="center", va="center", zorder=6)
+                break
 
 
 def render(acts, c, ph, zn, path, title, unit="千円", fy_m=4, year=False):
