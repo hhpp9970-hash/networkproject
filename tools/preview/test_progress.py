@@ -5,6 +5,8 @@ import math
 import random
 
 import network_logic3 as v3
+import network_logic4 as v4
+import network_logic5 as v5
 import network_logic6 as v6
 
 
@@ -129,7 +131,7 @@ def vba_round(d):
 def run(seed):
     rnd = random.Random(seed)
     base = dt.date(2027, 3, 1).toordinal()
-    v3.HOL.clear()
+    v3.set_calendar({})
     v3.HOL.update(base + rnd.randrange(0, 60) for _ in range(rnd.randrange(0, 10)))
     n = rnd.randrange(3, 14)
     preds = [sorted(set(rnd.sample(range(i), rnd.randrange(0, min(i, 3) + 1)))) if i else [] for i in range(n)]
@@ -196,6 +198,30 @@ def run(seed):
     return bad
 
 
+def check_visibility():
+    """サンプルの実績と計算結果を残したまま、矢線・まとめ・他の期の表示を切り替える。"""
+    v3.set_calendar(v3.load_sample_calendar())
+    acts = v5.make_acts()
+    v6.apply_actuals(acts)
+    c = v5.compute(acts, is_hol=v3.is_hol)
+    gr = v4.collect_groups(acts, c, v4.collect_zones(acts))
+    v6.PROG.update(v6.calc_progress(acts, c, gr, v6.STATUS.toordinal()))
+    i = next(i for i, a in enumerate(acts) if a["id"] == "B1-020")
+    expected = {
+        v3.KIND_ACT: ("○○建設・4日", "○○建設・4日・75%・4日遅れ"),
+        v3.KIND_SUM: ("○○電設ほか1社・5日", "○○電設ほか1社・5日・80%・4日遅れ"),
+        v3.KIND_FROM: ("1/24終了", "1/24終了→予測1/27"),
+        v3.KIND_TO: ("1/20開始", "1/21着手済"),
+    }
+    for show in (True, False, True):
+        v6.install(show_progress=show)
+        assert bool(v6.prog_for_render()) == show
+        for kind, labels in expected.items():
+            it = dict(kind=kind, act=i, group=gr["idx"][i])
+            actual = v5.sub_label(acts, c, gr, it)
+            assert actual == labels[show], (show, kind, actual)
+
+
 if __name__ == "__main__":
     fails = 0
     for seed in range(3000):
@@ -205,3 +231,7 @@ if __name__ == "__main__":
             if fails <= 5:
                 print("seed", seed, b)
     print("cases: 3000  mismatches:", fails)
+    if fails:
+        raise SystemExit(1)
+    check_visibility()
+    print("進捗の表示切り替え: OK")

@@ -173,7 +173,7 @@ Private pairRank As Object      ' "目的|工区|工事" → 工程データに�
 Private nGroup As Long, actGroupIdx() As Long
 Private gName() As String, gKouji() As String, gZone() As Long, gPurp() As Long
 Private gS() As Long, gF() As Long, gCrit() As Boolean
-Private gCoLabel() As String, gCoName() As String, gProg() As Double
+Private gCoLabel() As String, gCoName() As String
 
 ' ---- 会社の色・休工日 ----
 Private coDict As Object, nCo As Long, coOrder() As String
@@ -224,7 +224,7 @@ Private Const SUN_FILL As Long = 15525116           ' 日曜の網掛け RGB(252
 Private Const EXTRA_FILL As Long = 13561798         ' 臨時の工事日（例外の日で ○）の網掛け RGB(198, 239, 206)
 Private Const HOL_HATCH As Long = 10921638          ' 休工日の斜線の色 RGB(166, 166, 166)
 Private actAS() As Variant, actAE() As Variant      ' 実績開始・実績終了（入力のまま）
-Private useProg As Boolean, showProg As Boolean, progT As Long, progTb As Long
+Private useProg As Boolean, allowProg As Boolean, showProg As Boolean, progT As Long, progTb As Long
 Private prgState() As Long, prgP() As Double, prgDelay() As Double, prgPlan() As Double, prgWd() As Long
 Private prgFS() As Long, prgFF() As Long, prgLastFc() As Long, progPlanEnd As Long, progFcEnd As Long
 Private gPrgP() As Double, gDelay() As Double
@@ -245,8 +245,8 @@ Public Sub DrawNetworkSchedule()
     Dim keepSheet As String, keepRow As Long, keepCol As Long, movedIds As Collection
     Dim errNo As Long, eDesc As String
 
-    drawOK = False
     If spdOn Then Exit Sub      ' 作図の途中（進み具合を出している間）に、もう一度押されたときは何もしない
+    drawOK = False
 
     On Error Resume Next
     Set wsD = ThisWorkbook.Worksheets(DATA_SHEET)
@@ -372,29 +372,32 @@ End Sub
 '  作図したシートをPDFに保存する
 '==============================================================================
 Public Sub ExportSchedulePdf()
-    Dim ws As Worksheet, sel() As Variant, n As Long, i As Long, ans As VbMsgBoxResult
-    Dim baseName As String, tail As String, fName As Variant, folder As String
-    Dim sv As Variant, created As Variant
+    Dim sel() As Variant, n As Long, i As Long, ans As VbMsgBoxResult
+    Dim baseName As String, tail As String, fName As Variant, folder As String, paths() As String
+    Dim sv As Variant, created As Variant, reason As String, eDesc As String, prevSheet As Object
 
-    ' 工程表の上でつないだ内容が未反映なら、先に再作図する（シートの名前を集める前に）
-    If HasPendingMarks() Or HasMovedNodes() Then
-        If MsgBox("工程表の上でつないだ（外した）内容や、動かした○が、まだ工程表に反映されていません。" & vbCrLf & _
+    If spdOn Then Exit Sub
+    On Error GoTo ErrHandler
+    If Not CollectPdfSheets(sel, n) Then
+        reason = "前の版の工程表、作図が未完了の工程表、または「進捗の表示」が今の設定と違う工程表があります。"
+    ElseIf n = 0 Then
+        MsgBox "先に DrawNetworkSchedule で工程表を作成してください。", vbExclamation
+        Exit Sub
+    ElseIf HasPendingMarks() Or HasMovedNodes() Then
+        reason = "工程表の上でつないだ（外した）内容や、動かした○が、まだ工程表に反映されていません。"
+    End If
+    If Len(reason) > 0 Then
+        If MsgBox(reason & vbCrLf & _
                   "再作図してからPDFにします。よろしいですか？", vbOKCancel + vbQuestion) = vbCancel Then Exit Sub
         DrawNetworkSchedule
         If Not drawOK Then Exit Sub
+        ' 再作図でシートの名前・枚数が変わることがある
+        If Not CollectPdfSheets(sel, n) Or n = 0 Then
+            MsgBox "作図したシートと「進捗の表示」の設定を確認してから、もう一度作図してください。", vbExclamation
+            Exit Sub
+        End If
     End If
 
-    For Each ws In ThisWorkbook.Worksheets
-        If IsGeneratedSheet(ws) Then
-            n = n + 1
-            ReDim Preserve sel(1 To n)
-            sel(n) = ws.Name
-        End If
-    Next ws
-    If n = 0 Then
-        MsgBox "先に DrawNetworkSchedule で工程表を作成してください。", vbExclamation
-        Exit Sub
-    End If
     baseName = CellText(GetSettingValue("工事名"))
     If Len(baseName) = 0 Then baseName = "工事"
     baseName = baseName & "_ネットワーク工程表"
@@ -412,42 +415,113 @@ Public Sub ExportSchedulePdf()
         If ans = vbCancel Then Exit Sub
     End If
 
-    On Error GoTo ErrHandler
     If ans = vbYes Then
         fName = Application.GetSaveAsFilename(InitialFileName:=SafeFileName(baseName & tail) & ".pdf", _
                                               FileFilter:="PDF ファイル (*.pdf),*.pdf")
         If VarType(fName) = vbBoolean Then Exit Sub      ' キャンセル
-        If n = 1 Then
-            ThisWorkbook.Worksheets(sel(1)).ExportAsFixedFormat Type:=xlTypePDF, Filename:=CStr(fName), _
-                Quality:=xlQualityStandard, IncludeDocProperties:=True, IgnorePrintAreas:=False, _
-                OpenAfterPublish:=True
-        Else
-            ThisWorkbook.Activate
-            ThisWorkbook.Worksheets(sel).Select          ' 複数シートを選んだ状態で出すと1つのPDFになる
-            ActiveSheet.ExportAsFixedFormat Type:=xlTypePDF, Filename:=CStr(fName), _
-                Quality:=xlQualityStandard, IncludeDocProperties:=True, IgnorePrintAreas:=False, _
-                OpenAfterPublish:=True
-            ThisWorkbook.Worksheets(sel(1)).Select
-        End If
     Else
         With Application.FileDialog(msoFileDialogFolderPicker)
             .Title = "PDFを保存するフォルダを選んでください"
             If .Show <> -1 Then Exit Sub
             folder = .SelectedItems(1)
         End With
+        If Not PreparePdfPaths(sel, folder, baseName, tail, paths) Then Exit Sub
+    End If
+
+    ' ほかのシートを同時に選択していても、工程表だけを出力する。失敗時もグループ選択を解除する
+    ThisWorkbook.Activate
+    Set prevSheet = ThisWorkbook.ActiveSheet
+    If ans = vbYes Then
+        If n = 1 Then
+            ThisWorkbook.Worksheets(sel(1)).Select Replace:=True
+        Else
+            ThisWorkbook.Worksheets(sel).Select Replace:=True
+        End If
+        ActiveSheet.ExportAsFixedFormat Type:=xlTypePDF, Filename:=CStr(fName), _
+            Quality:=xlQualityStandard, IncludeDocProperties:=True, IgnorePrintAreas:=False, _
+            OpenAfterPublish:=True
+    Else
+        ThisWorkbook.Worksheets(sel(1)).Select Replace:=True
         For i = 1 To n
-            ThisWorkbook.Worksheets(sel(i)).ExportAsFixedFormat Type:=xlTypePDF, _
-                Filename:=folder & Application.PathSeparator & SafeFileName(baseName & "_" & sel(i) & tail) & ".pdf", _
+            ThisWorkbook.Worksheets(sel(i)).ExportAsFixedFormat Type:=xlTypePDF, Filename:=paths(i), _
                 Quality:=xlQualityStandard, IncludeDocProperties:=True, IgnorePrintAreas:=False, _
                 OpenAfterPublish:=False
         Next i
+    End If
+
+CleanUp:
+    On Error Resume Next
+    If Not prevSheet Is Nothing Then prevSheet.Select
+    On Error GoTo 0
+    If Len(eDesc) > 0 Then
+        MsgBox "PDFの保存に失敗しました。" & vbCrLf & eDesc, vbCritical
+    ElseIf ans = vbNo Then
         MsgBox n & " 個のPDFを保存しました。" & vbCrLf & folder, vbInformation
     End If
     Exit Sub
 
 ErrHandler:
-    MsgBox "PDFの保存に失敗しました。" & vbCrLf & Err.Description, vbCritical
+    eDesc = Err.Description
+    If Len(eDesc) = 0 Then eDesc = "エラー番号 " & Err.Number
+    Resume CleanUp
 End Sub
+
+' 実績の有無にかかわらず、作図時に選ばれていた設定を保存する
+Private Function ProgressEnabled() As Boolean
+    ProgressEnabled = (CellText(GetSettingValue("進捗の表示")) <> "しない")
+End Function
+
+' 作図済みの目印（例：="PLAN_3"）。保存して開き直しても枚数と表示設定を照合できる
+Private Function PdfSheetStamp(ByVal total As Long, ByVal withProgress As Boolean) As String
+    PdfSheetStamp = "=""" & IIf(withProgress, "PROGRESS_", "PLAN_") & total & """"
+End Function
+
+' 全シートが同じ設定で最後まで描かれ、予定の枚数がそろったか。旧版の目印は再作図が必要
+Private Function CollectPdfSheets(ByRef sel() As Variant, ByRef n As Long) As Boolean
+    Dim ws As Worksheet, stamp As String, firstStamp As String
+    n = 0
+    For Each ws In ThisWorkbook.Worksheets
+        If IsGeneratedSheet(ws, stamp) Then
+            n = n + 1
+            ReDim Preserve sel(1 To n)
+            sel(n) = ws.Name
+            If n = 1 Then firstStamp = stamp
+            If stamp <> firstStamp Then Exit Function
+        End If
+    Next ws
+    CollectPdfSheets = (n = 0 Or firstStamp = PdfSheetStamp(n, ProgressEnabled()))
+End Function
+
+' シート別の保存先を先にすべて決める。ファイル名にできない文字を置き換えて同名になったら連番にする
+Private Function PreparePdfPaths(ByRef sel() As Variant, ByVal folder As String, ByVal baseName As String, _
+                                 ByVal tail As String, ByRef paths() As String) As Boolean
+    Dim used As Object, files As Object, i As Long, suffix As Long, stem As String, pdf As String
+    Dim existing As Long, msg As String
+    Set used = CreateObject("Scripting.Dictionary")
+    Set files = CreateObject("Scripting.FileSystemObject")
+    ReDim paths(1 To UBound(sel))
+    For i = 1 To UBound(sel)
+        stem = SafeFileName(baseName & "_" & sel(i) & tail)
+        pdf = stem & ".pdf"
+        suffix = 1
+        Do While used.Exists(UCase$(pdf))
+            suffix = suffix + 1
+            pdf = stem & " (" & suffix & ").pdf"
+        Loop
+        used.Add UCase$(pdf), True
+        paths(i) = files.BuildPath(folder, pdf)
+        If files.FileExists(paths(i)) Then
+            existing = existing + 1
+            If existing <= 3 Then msg = msg & vbCrLf & "・" & pdf
+        End If
+    Next i
+    If existing > 0 Then
+        If existing > 3 Then msg = msg & vbCrLf & "　ほか " & (existing - 3) & " 件"
+        If MsgBox("同じ名前のPDFが " & existing & " 件あります。上書きして保存しますか？" & vbCrLf & folder & msg, _
+                  vbYesNo + vbExclamation + vbDefaultButton2) <> vbYes Then Exit Function
+    End If
+    PreparePdfPaths = True
+End Function
 
 
 '==============================================================================
@@ -965,15 +1039,15 @@ Private Sub CollectZones()
     Next i
 End Sub
 
-' まとめ（入れ子）の一覧と、まとめごとの期間・会社・進捗（同じ名前でも目的か工区が違えば別のまとめ）
+' まとめ（入れ子）の一覧と、まとめごとの期間・会社（同じ名前でも目的か工区が違えば別のまとめ）
 Private Sub CollectGroups()
-    Dim dict As Object, coSet As Object, i As Long, g As Long, wsum As Double, psum As Double, key As String
+    Dim dict As Object, coSet As Object, i As Long, g As Long, key As String
 
     Set dict = CreateObject("Scripting.Dictionary")
     nGroup = 0
     ReDim actGroupIdx(1 To nAct)
     ReDim gName(1 To nAct): ReDim gKouji(1 To nAct): ReDim gS(1 To nAct): ReDim gF(1 To nAct)
-    ReDim gCrit(1 To nAct): ReDim gCoLabel(1 To nAct): ReDim gCoName(1 To nAct): ReDim gProg(1 To nAct)
+    ReDim gCrit(1 To nAct): ReDim gCoLabel(1 To nAct): ReDim gCoName(1 To nAct)
     ReDim gZone(1 To nAct): ReDim gPurp(1 To nAct)
     For i = 1 To nAct
         If Len(actGroup(i)) > 0 Then
@@ -998,15 +1072,11 @@ Private Sub CollectGroups()
 
     For g = 1 To nGroup
         Set coSet = CreateObject("Scripting.Dictionary")
-        wsum = 0
-        psum = 0
         For i = 1 To nAct
             If actGroupIdx(i) = g Then
                 If Len(actCo(i)) > 0 Then
                     If Not coSet.Exists(actCo(i)) Then coSet.Add actCo(i), True
                 End If
-                wsum = wsum + (actF(i) - actS(i))
-                psum = psum + actProg(i) * (actF(i) - actS(i))
             End If
         Next i
         If coSet.Count = 1 Then
@@ -1015,7 +1085,6 @@ Private Sub CollectGroups()
         ElseIf coSet.Count > 1 Then
             gCoLabel(g) = coSet.Keys()(0) & "ほか" & (coSet.Count - 1) & "社"
         End If
-        If wsum > 0 Then gProg(g) = psum / wsum
     Next g
 End Sub
 
@@ -1148,6 +1217,7 @@ End Function
 '==============================================================================
 Private Function DrawSheet(ByVal mode As Long) As String
     Dim i As Long, g As Long, nm As String, gItem() As Long, t0 As Single
+    Dim sheetMark As Name
 
     sheetMode = mode
     isOverall = (mode = 0)
@@ -1202,7 +1272,7 @@ Private Function DrawSheet(ByVal mode As Long) As String
     SetViewRange
     AddGhosts
     BuildSheetLinks
-    CreateChartSheet nm
+    Set sheetMark = CreateChartSheet(nm)
     AssignLanes
     RegisterNodes
     FitColumns
@@ -1215,6 +1285,7 @@ Private Function DrawSheet(ByVal mode As Long) As String
     DrawNodes
     DrawLegend
     FinishSheet
+    sheetMark.RefersTo = PdfSheetStamp(nSheetsTotal, allowProg)
     timeNote = timeNote & "、" & nm & " " & Format(Elapsed() - t0, "0.0") & "秒（図形 " & wsC.Shapes.Count & "）"
     DrawSheet = nm
 End Function
@@ -1788,19 +1859,11 @@ Private Function SubLabel(ByVal k As Long) As String
                 If Len(t) > 0 Then t = t & "・"
                 t = t & WorkDaysIn(gS(g), gF(g)) & "日"
             End If
-            If gProg(g) > 0 And Not showProg Then
-                If Len(t) > 0 Then t = t & "・"
-                t = t & Format(gProg(g), "0%")
-            End If
         Case Else
             t = actCo(a)
             If actF(a) > actS(a) Then
                 If Len(t) > 0 Then t = t & "・"
                 t = t & WorkDaysIn(actS(a), actF(a)) & "日"
-            End If
-            If actProg(a) > 0 And Not showProg Then
-                If Len(t) > 0 Then t = t & "・"
-                t = t & Format(actProg(a), "0%")
             End If
     End Select
     If showProg Then t = ProgLabel(k, t)
@@ -1848,10 +1911,11 @@ End Function
 '==============================================================================
 '  作図
 '==============================================================================
-Private Sub CreateChartSheet(ByVal sheetName As String)
+Private Function CreateChartSheet(ByVal sheetName As String) As Name
     Set wsC = ThisWorkbook.Worksheets.Add(After:=ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count))
     wsC.Name = sheetName
-    wsC.Names.Add Name:=MARK_NAME, RefersTo:="=TRUE", Visible:=False
+    ' 中断しても次回の作図で削除できるよう、先に未完成の目印を付ける
+    Set CreateChartSheet = wsC.Names.Add(Name:=MARK_NAME, RefersTo:="=0", Visible:=False)
     shapeSeq = 0
     xCacheOK = False
     yCacheOK = False
@@ -1888,7 +1952,7 @@ Private Sub CreateChartSheet(ByVal sheetName As String)
     dateCol = labelCols + 1
     SetDateColumns
     dayW = wsC.Cells(1, dateCol).Width                  ' 1日分の幅（pt）
-End Sub
+End Function
 
 Private Sub SetDateColumns()
     wsC.Range(wsC.Columns(dateCol), wsC.Columns(dateCol + nCols - 1)).ColumnWidth = _
@@ -3043,7 +3107,8 @@ Private Sub DrawLegend()
     If showProg Then LegendProgress x, y
     txt = "表記：矢線の上＝作業ID・作業名"
     If useSummary Then txt = txt & "（まとめは名前）"
-    If showProg Then txt = txt & "、矢線の下＝会社・日数・進捗・遅れ（進み）" Else txt = txt & "、矢線の下＝会社・日数（進捗があれば％も）"
+    txt = txt & "、矢線の下＝会社・日数"
+    If showProg Then txt = txt & "・進捗・遅れ（進み）"
     AddText x, y, txt, 8, RGB(64, 64, 64), False, 2
     legendLastRow = legendRow + 1
 
@@ -3456,10 +3521,12 @@ Private Sub DeleteGeneratedSheets()
     Application.DisplayAlerts = True
 End Sub
 
-Private Function IsGeneratedSheet(ByVal ws As Worksheet) As Boolean
+Private Function IsGeneratedSheet(ByVal ws As Worksheet, Optional ByRef stamp As String) As Boolean
     Dim nm As Name, shp As Shape
+    stamp = ""
     For Each nm In ws.Names
         If nm.Name Like "*!" & MARK_NAME Then
+            stamp = nm.RefersTo
             IsGeneratedSheet = True
             Exit Function
         End If
@@ -4303,7 +4370,8 @@ Private Sub CalcProgress()
         If late Then AddMsg i, "実績の日付が進捗の基準日（" & DateMD(progT) & "）より後です"
         If hasAS Or hasAE Or actProg(i) > 0 Then useProg = True
     Next i
-    showProg = useProg And CellText(GetSettingValue("進捗の表示")) <> "しない"
+    allowProg = ProgressEnabled()
+    showProg = useProg And allowProg
     If Not useProg Then Exit Sub
 
     ' 作業ごとの状態・予定進捗・進捗の遅れ

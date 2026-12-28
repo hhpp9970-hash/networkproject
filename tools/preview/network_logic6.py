@@ -1,4 +1,5 @@
 """実績（進捗）とイナズマ線。VBA の CalcProgress / DrawProgressLine と同じ手順で計算し、完成イメージを描く。
+--plan-only を付けると、実績を入力したまま「進捗の表示」を「しない」にした工程表になる。
 
 決めごと
 ・基準日 T は「その日の作業が終わった時点」。時間軸の上では T の列の右端（Tb＝T＋1）
@@ -165,16 +166,20 @@ def delay_text(d):
     return f"{r}日遅れ" if r > 0 else (f"{-r}日進み" if r < 0 else "")
 
 
+def progress_visible():
+    return PROG.get("use", False) and PROG.get("show", True)
+
+
 def sub_label(acts, c, gr, it):
     """矢線の下：会社・日数・進捗（完了／％）・遅れ（進み）"""
+    t = ORIG_SUB(acts, c, gr, it)
+    if not progress_visible():
+        return t
     P = PROG
-    if not P or not P["use"]:
-        return ORIG_SUB(acts, c, gr, it)
     if it["kind"] == KIND_FROM:  # 他の期の前の作業：終わる日
         i = it["act"]
         if P["st"][i] == 2:
             return f"{md(P['last_fc'][i])}完了"
-        t = f"{md(P['last_plan'][i])}終了"
         return t + (f"→予測{md(P['last_fc'][i])}" if P["last_fc"][i] != P["last_plan"][i] else "")
     if it["kind"] == KIND_TO:  # 他の期の後の作業：始まる日
         i = it["act"]
@@ -182,20 +187,11 @@ def sub_label(acts, c, gr, it):
             return "完了"
         if P["st"][i] == 1:
             return f"{md(P['FS'][i])}着手済"
-        t = f"{md(c['S'][i])}開始"
         return t + (f"→予測{md(P['FS'][i])}" if P["FS"][i] != c["S"][i] else "")
     if it["kind"] == KIND_SUM:
-        G = gr["G"][it["group"]]
-        t = G["co_label"]
-        if G["F"] > G["S"]:
-            t += ("・" if t else "") + f"{work_days(G['S'], G['F'])}日"
         q = P["gp"][it["group"]]
     else:
         i = it["act"]
-        a = acts[i]
-        t = a["co"]
-        if c["F"][i] > c["S"][i]:
-            t += ("・" if t else "") + f"{work_days(c['S'][i], c['F'][i])}日"
         q = 1.0 if P["st"][i] == 2 else P["p"][i]
     if q >= 0.999999:
         t += ("・" if t else "") + "完了"
@@ -222,12 +218,15 @@ def summary():
 
 
 def prog_for_render():
+    if not progress_visible():
+        return None
     return dict(T=PROG["T"], Tb=PROG["Tb"], summary=summary(), legend=f"イナズマ線（{md(PROG['T'])}の作業終了時点の進み・遅れ）",
                 lane_x=lane_x, accent=lambda it: delay_text(item_delay(PROG, it)) if it["kind"] in (KIND_ACT, KIND_SUM)
                 else "")
 
 
-def install():
+def install(show_progress=True):
+    PROG["show"] = show_progress
     v3.sub_label = v4.sub_label = v5.sub_label = sub_label
 
 
@@ -235,6 +234,9 @@ if __name__ == "__main__":
     outdir = sys.argv[1]
     week = "--week" in sys.argv[2:]  # 週単位の目盛りで描く（ファイル名の末尾に _週）
     dw, tail = (v5.WEEK_DAY_W, "_週") if week else (v5.DAY_W, "")
+    plan_only = "--plan-only" in sys.argv[2:]
+    if plan_only:
+        tail += "_予定のみ"
     v3.set_calendar(v3.load_sample_calendar())  # 工事カレンダー（土曜は休み、例外の日）
     acts = v5.make_acts()
     apply_actuals(acts)
@@ -244,15 +246,17 @@ if __name__ == "__main__":
     gr = collect_groups(acts, c, zn)
     colors, co_order = company_colors(acts)
     PROG.update(calc_progress(acts, c, gr, STATUS.toordinal()))
-    install()
+    install(show_progress=not plan_only)
+    prog = prog_for_render()
     P = PROG
-    print(summary())
-    for i, a in enumerate(acts):
-        print(f"  {a['id']:7s} 予定 {md(c['S'][i])}～{md(P['last_plan'][i])}  状態={P['st'][i]} 進捗={P['p'][i]:.0%} "
-              f"予定進捗={P['plan'][i]:.0%} 遅れ={P['dl'][i]:+.1f}  予測 {md(P['FS'][i])}～{md(P['last_fc'][i])} "
-              f"（終了 {P['last_fc'][i] - P['last_plan'][i]:+d}日）")
-    for g, G in gr["G"].items():
-        print(f"  まとめ {G['name']}({g}) 進捗={P['gp'][g]:.0%} 遅れ={P['gd'][g]:+.1f}")
+    if prog:
+        print(summary())
+        for i, a in enumerate(acts):
+            print(f"  {a['id']:7s} 予定 {md(c['S'][i])}～{md(P['last_plan'][i])}  状態={P['st'][i]} 進捗={P['p'][i]:.0%} "
+                  f"予定進捗={P['plan'][i]:.0%} 遅れ={P['dl'][i]:+.1f}  予測 {md(P['FS'][i])}～{md(P['last_fc'][i])} "
+                  f"（終了 {P['last_fc'][i] - P['last_plan'][i]:+d}日）")
+        for g, G in gr["G"].items():
+            print(f"  まとめ {G['name']}({g}) 進捗={P['gp'][g]:.0%} 遅れ={P['gd'][g]:+.1f}")
     title = "○○設備更新工事（サンプル）"
     sheets = [(0, "全体工程", "（全体）")] + [(p, nm, f"（{nm}）") for p, nm in enumerate(ph["names"], start=1)]
     for mode, nm, cap in sheets:
@@ -265,7 +269,10 @@ if __name__ == "__main__":
         sh = v4.build_sheet(acts, c, ph, gr, zn, mode, day_w=dw, before_links=hook, week=week)
         lay = holder["lay"]
         v5.render(acts, c, ph, gr, zn, sh, lay, colors, co_order, f"{outdir}/preview6_{nm}{tail}.png", title, cap,
-                  prog=prog_for_render(), day_w=dw, week=week)
+                  prog=prog, day_w=dw, week=week)
         bad, pushed, stacked = v5.overlaps(sh, lay, dw)
-        print(f"{nm}: overlaps={bad} pushed={pushed} stacked={stacked} "
-              f"lane_x={[None if lane_x(sh, L) is None else round(lane_x(sh, L) - P['Tb'], 2) for L in range(sh['nlane'])]}")
+        report = f"{nm}: overlaps={bad} pushed={pushed} stacked={stacked}"
+        if prog:
+            positions = (lane_x(sh, L) for L in range(sh["nlane"]))
+            report += f" lane_x={[None if x is None else round(x - P['Tb'], 2) for x in positions]}"
+        print(report)

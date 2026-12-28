@@ -746,7 +746,7 @@ def render(acts, c, ph, gr, zn, sh, lay, colors, co_order, path, title, caption,
         ax.text(x + 42, ly2, prog["legend"], fontsize=8, va="center")
         x += 42 + tw(prog["legend"], 8) + 20
     note = "表記：矢線の上＝作業ID・作業名" + ("（まとめは名前）" if sh["use_sum"] else "") + \
-           ("、矢線の下＝会社・日数・進捗・遅れ（進み）" if prog else "、矢線の下＝会社・日数（進捗があれば％も）")
+           ("、矢線の下＝会社・日数・進捗・遅れ（進み）" if prog else "、矢線の下＝会社・日数")
     ax.text(x, ly2, note, fontsize=8, va="center", color=NEUTRAL)
     for r_i, row in enumerate(co_rows):
         yrow = legend_top + 24 + 18 + 18 * r_i + 9
