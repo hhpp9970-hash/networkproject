@@ -24,7 +24,7 @@ TOOLS = ROOT / "tools"
 # 新しい定数などを使ったら、組み込みであることを確かめてからここに足す
 KNOWN = {
     "DoEvents", "Timer", "Like", "Name", "FreeformBuilder", "ListObject", "Done", "Fail",
-    "vbCr", "vbLf", "vbTab", "vbOKCancel", "vbYesNo",
+    "vbCr", "vbLf", "vbTab", "vbOKCancel", "vbYesNo", "vbDefaultButton2",
     "msoAlignRight", "msoEditingAuto", "msoSegmentLine", "msoShapeRoundedRectangle",
     "xlCalculationManual", "xlDefault", "xlDot", "xlErrorHandler", "xlInsideVertical", "xlInterrupt", "xlPatternLightUp", "xlThick", "xlWait",
 }
