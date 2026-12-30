@@ -194,14 +194,11 @@ def collect_groups(acts, c):
         for i in mem:
             if acts[i]["co"] and acts[i]["co"] not in cos:
                 cos.append(acts[i]["co"])
-        w = sum(c["F"][i] - c["S"][i] for i in mem)
-        p = sum(acts[i]["prog"] * (c["F"][i] - c["S"][i]) for i in mem)
         G[g] = dict(name=names[g - 1], kouji=acts[mem[0]]["kouji"],
                     S=min(c["S"][i] for i in mem), F=max(c["F"][i] for i in mem),
                     crit=any(c["crit"][i] for i in mem),
                     co_label=(cos[0] if len(cos) == 1 else (f"{cos[0]}ほか{len(cos) - 1}社" if cos else "")),
-                    co_name=(cos[0] if len(cos) == 1 else ""),
-                    prog=(p / w if w else 0))
+                    co_name=(cos[0] if len(cos) == 1 else ""))
     return dict(idx=gidx, G=G)
 
 
@@ -477,15 +474,10 @@ def sub_label(acts, c, gr, it):
         t = g["co_label"]
         if g["F"] > g["S"]:
             t += ("・" if t else "") + f"{work_days_in(g['S'], g['F'])}日"
-        if g["prog"] > 0:
-            t += ("・" if t else "") + f"{g['prog']:.0%}"
         return t
-    a = acts[i]
-    t = a["co"]
+    t = acts[i]["co"]
     if c["F"][i] > c["S"][i]:
         t += ("・" if t else "") + f"{work_days_in(c['S'][i], c['F'][i])}日"
-    if a["prog"] > 0:
-        t += ("・" if t else "") + f"{a['prog']:.0%}"
     return t
 
 
@@ -751,7 +743,7 @@ def render(acts, c, ph, gr, sh, colors, co_order, path, title, caption):
         ax.text(x + NODE_D + 6, ly2, "他の期の作業（点線の○）", fontsize=8, va="center")
         x += 170
     note = "表記：矢線の上＝作業ID・作業名" + ("（全体工程のまとめは名前）" if sh["overall"] and gr["G"] else "") + \
-           "、矢線の下＝会社・日数（進捗があれば％も）"
+           "、矢線の下＝会社・日数"
     ax.text(x, ly2, note, fontsize=8, va="center", color=NEUTRAL)
     for r_i, row in enumerate(co_rows):
         yrow = legend_top + 24 + 18 + 18 * r_i + 9

@@ -34,7 +34,9 @@ err description number""".split())
 issues = {}
 for blk in re.split(r"\n(?=(?:Public |Private )?(?:Sub|Function) )", src)[1:]:
     flat = blk.replace(" _\n", " ")
-    head = re.match(r"(?:Public |Private )?(?:Sub|Function) (\w+)\((.*?)\)", flat)
+    # 配列引数の () で切らず、その後ろの引数も拾う
+    head = re.match(r"(?:Public |Private )?(?:Sub|Function) (\w+)\((.*?)\)(?: As [\w()]+)?\s*$",
+                    strip(flat.split("\n", 1)[0]))
     name = head.group(1)
     local = {name.lower()}
     for part in head.group(2).split(","):

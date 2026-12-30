@@ -110,15 +110,12 @@ def collect_groups(acts, c, zn):
         for i in mem:
             if acts[i]["co"] and acts[i]["co"] not in cos:
                 cos.append(acts[i]["co"])
-        w = sum(c["F"][i] - c["S"][i] for i in mem)
-        p = sum(acts[i]["prog"] * (c["F"][i] - c["S"][i]) for i in mem)
         G[g] = dict(name=keys[g - 1][2], zone=keys[g - 1][1], purpose=keys[g - 1][0], kouji=acts[mem[0]]["kouji"],
                     members=mem,
                     S=min(c["S"][i] for i in mem), F=max(c.get("FD", c["F"])[i] for i in mem),
                     crit=any(c["crit"][i] for i in mem),
                     co_label=(cos[0] if len(cos) == 1 else (f"{cos[0]}ほか{len(cos) - 1}社" if cos else "")),
-                    co_name=(cos[0] if len(cos) == 1 else ""),
-                    prog=(p / w if w else 0))
+                    co_name=(cos[0] if len(cos) == 1 else ""))
     return dict(idx=gidx, G=G)
 
 
@@ -748,7 +745,7 @@ def render(acts, c, ph, gr, zn, sh, colors, co_order, path, title, caption):
         ax.text(x + NODE_D + 6, ly2, "他の期の作業（点線の○）", fontsize=8, va="center")
         x += 170
     note = "表記：矢線の上＝作業ID・作業名" + ("（まとめは名前）" if sh["use_sum"] else "") + \
-           "、矢線の下＝会社・日数（進捗があれば％も）"
+           "、矢線の下＝会社・日数"
     ax.text(x, ly2, note, fontsize=8, va="center", color=NEUTRAL)
     for r_i, row in enumerate(co_rows):
         yrow = legend_top + 24 + 18 + 18 * r_i + 9

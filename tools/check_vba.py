@@ -46,12 +46,13 @@ blocks = re.split(r"\n(?=(?:Public |Private )?(?:Sub|Function) )", src)
 issues = []
 for block in blocks[1:]:
     flat = block.replace(" _\n", " ")
-    head = re.match(r"(?:Public |Private )?(?:Sub|Function) (\w+)\((.*?)\)(?: As [\w()]+)?\s*\n", flat)
+    head = re.match(r"(?:Public |Private )?(?:Sub|Function) (\w+)\((.*?)\)(?: As [\w()]+)?\s*$",
+                    strip_comment(flat.split("\n", 1)[0]))
     if not head: issues.append(("?", "header", flat[:60])); continue
     name = head.group(1).lower()
     local = {name}
     for part in head.group(2).split(","):
-        nm = re.match(r"\s*(?:ByVal|ByRef)?\s*(\w+)", part)
+        nm = re.match(r"\s*(?:Optional\s+)?(?:ByVal|ByRef)?\s*(\w+)", part)
         if nm: local.add(nm.group(1).lower())
     for m in re.finditer(r"\bDim\s+([^\n']+)", flat):
         for part in m.group(1).split(","):
@@ -70,7 +71,7 @@ print("undeclared assignments:", issues or "none")
 defined = {m.group(1).lower() for m in re.finditer(r"(?:Sub|Function) (\w+)\(", src)}
 called = set()
 skip = {"dim","if","for","next","do","loop","with","end","select","case","set","exit","redim",
-        "private","public","option","attribute","on","goto","msgbox","else","elseif","call"}
+        "private","public","option","attribute","on","goto","resume","msgbox","else","elseif","call"}
 for line in lines:
     st = strip_comment(line)
     m = re.match(r"^(?:If .*? Then )?(\w+)\s+[^=:]", st)
